@@ -4,13 +4,13 @@ Native Android voice-practice app built with Kotlin, Jetpack Compose, Android Sp
 
 ## Build
 
-Open the project in Android Studio or build a debug APK with JDK 17 and Android SDK Platform 35:
+Open the project in Android Studio or build a debug APK with JDK 21 and Android SDK Platform 35:
 
 ```sh
 ./gradlew :app:assembleDebug
 ```
 
-The generated APK is at `app/build/outputs/apk/debug/app-debug.apk`. Download the latest APK from the [latest release](https://github.com/forcontactmail/Voice_EXApp/releases/latest/download/Voice_EXApp-debug.apk), or browse all versions on the [Releases page](https://github.com/forcontactmail/Voice_EXApp/releases).
+The generated APK is at `app/build/outputs/apk/debug/app-debug.apk`. Download the latest APK from the [latest release](https://github.com/Vladimir-1971/Voice_EXApp/releases/latest/download/Voice_EXApp-debug.apk), or browse all versions on the [Releases page](https://github.com/Vladimir-1971/Voice_EXApp/releases).
 
 Allow microphone access when prompted. Online speech recognition may require an internet connection. To require local processing, enable **Offline recognition** under **Settings**; this uses Android's on-device recognizer and is available only on Android 13 or later when a speech pack is installed for the selected English locale. The app checks installed on-device languages and does not fall back to online recognition in this mode. Text-to-speech voices may also require downloaded voice packs for offline use.
 

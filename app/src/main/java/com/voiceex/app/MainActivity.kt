@@ -406,8 +406,17 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 ),
             )
         }
-        if (speechRecognizer == null) {
-            updateState { copy(offlineRecognitionStatus = "Checking installed on-device languages...") }
+        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ensureSpeechRecognizer()) {
+                loadRecognitionLanguages()
+            } else {
+                setRecognitionLanguages(
+                    COMMON_ENGLISH_RECOGNITION_LANGUAGES,
+                    emptySet(),
+                    supportChecked = true,
+                    supportCheckFailed = true,
+                )
+            }
         }
     }
 
