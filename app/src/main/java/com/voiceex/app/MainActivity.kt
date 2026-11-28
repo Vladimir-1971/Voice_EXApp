@@ -93,6 +93,7 @@ private val GreenDark = Color(0xFF105B49)
 private val Coral = Color(0xFFC85C47)
 private val Line = Color(0xFFDCE3DC)
 private const val DEFAULT_RECOGNITION_LANGUAGE = "en-US"
+private const val DEFAULT_PRIMARY_RECOGNITION_LANGUAGE = "ru-RU"
 private const val RECOGNITION_POSSIBLY_COMPLETE_SILENCE_MILLIS = 2_000
 private const val RECOGNITION_COMPLETE_SILENCE_MILLIS = 3_000
 private const val MAX_ANSWER_CHECK_DELAY_HALF_SECONDS = 10
@@ -108,6 +109,12 @@ private val COMMON_ENGLISH_RECOGNITION_LANGUAGES = listOf(
     "en-NZ",
     "en-ZA",
     "en-SG",
+)
+private val COMMON_RECOGNITION_LANGUAGES = COMMON_ENGLISH_RECOGNITION_LANGUAGES + listOf(
+    "de-DE",
+    "de-AT",
+    "de-CH",
+    "ru-RU",
 )
 
 private data class AnswerReveal(val recognized: String, val expected: String)
@@ -135,8 +142,12 @@ private data class PracticeUiState(
     val englishVoices: List<String> = emptyList(),
     val selectedRussianVoice: String = "",
     val selectedEnglishVoice: String = "",
-    val recognitionLanguages: List<String> = listOf(DEFAULT_RECOGNITION_LANGUAGE),
+    val voicesByLanguage: Map<String, List<String>> = emptyMap(),
+    val selectedVoicesByLanguage: Map<String, String> = emptyMap(),
+    val selectedStudyRecognitionLanguages: Map<String, String> = emptyMap(),
+    val recognitionLanguages: List<String> = COMMON_RECOGNITION_LANGUAGES,
     val selectedRecognitionLanguage: String = DEFAULT_RECOGNITION_LANGUAGE,
+    val selectedPrimaryRecognitionLanguage: String = DEFAULT_PRIMARY_RECOGNITION_LANGUAGE,
     val recognitionLanguageStatus: String = "Loading recognition languages...",
     val installedOnDeviceLanguages: Set<String> = emptySet(),
     val recognitionSupportChecked: Boolean = false,
@@ -156,6 +167,10 @@ private data class PracticeUiState(
 ) {
     val activeQuestions: List<Phrase>
         get() = questionsFromSelectedAssets(assetQuestions, selectedAssetPaths(assetHierarchy))
+    val studyLanguageCode: String
+        get() = selectedAssetPaths(assetHierarchy)
+            .firstNotNullOfOrNull(::dictionaryLanguageCode)
+            ?: "EN"
 }
 
 class MainActivity : androidx.activity.ComponentActivity() {
@@ -229,8 +244,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         onImport = ::importPhrases,
                         onSavePhrases = ::savePhrases,
                         onChooseRussianVoice = { saveVoice(it, true) },
-                        onChooseEnglishVoice = { saveVoice(it, false) },
-                        onChooseRecognitionLanguage = ::saveRecognitionLanguage,
+                        onChooseRecognitionLanguage = ::savePrimaryRecognitionLanguage,
+                        onChooseStudyVoice = ::saveStudyVoice,
+                        onChooseStudyRecognitionLanguage = ::saveStudyRecognitionLanguage,
                         onOfflineRecognitionChange = ::saveOfflineRecognition,
                         onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                         onAnswerCheckDelayChange = ::saveAnswerCheckDelay,
@@ -335,14 +351,25 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun loadSavedRecognitionLanguage() {
-        val language = getPreferences(MODE_PRIVATE)
+        val preferences = getPreferences(MODE_PRIVATE)
+        val language = preferences
             .getString(RECOGNITION_LANGUAGE_KEY, DEFAULT_RECOGNITION_LANGUAGE)
             ?: DEFAULT_RECOGNITION_LANGUAGE
+        val primaryLanguage = preferences
+            .getString(PRIMARY_RECOGNITION_LANGUAGE_KEY, DEFAULT_PRIMARY_RECOGNITION_LANGUAGE)
+            ?: DEFAULT_PRIMARY_RECOGNITION_LANGUAGE
         uiState = uiState.copy(
-            recognitionLanguages = (COMMON_ENGLISH_RECOGNITION_LANGUAGES + language).distinct(),
+            recognitionLanguages = (COMMON_RECOGNITION_LANGUAGES + language + primaryLanguage).distinct(),
             selectedRecognitionLanguage = language,
+            selectedPrimaryRecognitionLanguage = primaryLanguage,
         )
     }
+
+    private fun studyRecognitionPreferenceKey(languageCode: String): String =
+        "$STUDY_RECOGNITION_LANGUAGE_KEY_PREFIX.${languageCode.uppercase(Locale.US)}"
+
+    private fun studyVoicePreferenceKey(languageCode: String): String =
+        "$STUDY_VOICE_KEY_PREFIX.${languageCode.uppercase(Locale.US)}"
 
     private fun loadSavedOfflineRecognition() {
         uiState = uiState.copy(
@@ -473,12 +500,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             finishRecognitionSupportCheck()
                             val onDeviceLanguages =
                                 recognitionSupport.installedOnDeviceLanguages
-                                    .filterEnglishRecognitionLanguages()
+                                    .distinct()
                             val languages = (
                                 recognitionSupport.onlineLanguages +
                                     onDeviceLanguages +
                                     recognitionSupport.supportedOnDeviceLanguages
-                                ).filterEnglishRecognitionLanguages()
+                                ).distinct()
                             if (languages.isEmpty()) {
                                 loadRecognitionLanguagesFromBroadcast(supportChecked = true)
                             } else {
@@ -490,7 +517,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             if (checkId != recognitionSupportCheckId) return
                             finishRecognitionSupportCheck()
                             setRecognitionLanguages(
-                                COMMON_ENGLISH_RECOGNITION_LANGUAGES,
+                                COMMON_RECOGNITION_LANGUAGES,
                                 emptySet(),
                                 supportChecked = true,
                                 supportCheckFailed = true,
@@ -501,7 +528,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             } catch (_: UnsupportedOperationException) {
                 finishRecognitionSupportCheck()
                 setRecognitionLanguages(
-                    COMMON_ENGLISH_RECOGNITION_LANGUAGES,
+                    COMMON_RECOGNITION_LANGUAGES,
                     emptySet(),
                     supportChecked = true,
                     supportCheckFailed = true,
@@ -509,7 +536,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             } catch (_: RuntimeException) {
                 finishRecognitionSupportCheck()
                 setRecognitionLanguages(
-                    COMMON_ENGLISH_RECOGNITION_LANGUAGES,
+                    COMMON_RECOGNITION_LANGUAGES,
                     emptySet(),
                     supportChecked = true,
                     supportCheckFailed = true,
@@ -536,7 +563,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 val languages = getResultExtras(true)
                     ?.getStringArrayList(RecognizerIntent.EXTRA_SUPPORTED_LANGUAGES)
                     .orEmpty()
-                    .filterEnglishRecognitionLanguages()
+                    .distinct()
                 setRecognitionLanguages(languages, emptySet(), supportChecked, supportCheckFailed)
             }
         }
@@ -555,31 +582,47 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun List<String>.filterEnglishRecognitionLanguages(): List<String> = distinct()
-        .filter { Locale.forLanguageTag(it).language == "en" }
-        .sorted()
-
     private fun setRecognitionLanguages(
         languages: List<String>,
         installedOnDeviceLanguages: Set<String> = emptySet(),
         supportChecked: Boolean = false,
         supportCheckFailed: Boolean = false,
     ) {
-        val savedLanguage = getPreferences(MODE_PRIVATE)
-            .getString(RECOGNITION_LANGUAGE_KEY, DEFAULT_RECOGNITION_LANGUAGE)
+        val preferences = getPreferences(MODE_PRIVATE)
+        val savedLanguages = listOfNotNull(
+            preferences.getString(RECOGNITION_LANGUAGE_KEY, DEFAULT_RECOGNITION_LANGUAGE),
+            preferences.getString(PRIMARY_RECOGNITION_LANGUAGE_KEY, DEFAULT_PRIMARY_RECOGNITION_LANGUAGE),
+        )
         val availableLanguages = (
-            COMMON_ENGLISH_RECOGNITION_LANGUAGES +
+            COMMON_RECOGNITION_LANGUAGES +
                 languages +
-                listOfNotNull(savedLanguage)
+                savedLanguages
             ).distinct()
-        val selectedLanguage = savedLanguage?.takeIf { it in availableLanguages }
-            ?: DEFAULT_RECOGNITION_LANGUAGE.takeIf { it in availableLanguages }
+        val languageCode = uiState.studyLanguageCode
+        val savedStudyLanguage = preferences.getString(
+            studyRecognitionPreferenceKey(languageCode),
+            null,
+        ) ?: if (languageCode == "EN") {
+            preferences.getString(RECOGNITION_LANGUAGE_KEY, DEFAULT_RECOGNITION_LANGUAGE)
+        } else {
+            null
+        }
+        val languageOptions = recognitionLanguagesFor(languageCode, availableLanguages)
+        val selectedLanguage = savedStudyLanguage?.takeIf { it in languageOptions }
+            ?: defaultRecognitionLanguage(languageCode).takeIf { it in languageOptions }
             ?: availableLanguages.first()
-        getPreferences(MODE_PRIVATE).edit().putString(RECOGNITION_LANGUAGE_KEY, selectedLanguage).apply()
+        val savedPrimaryLanguage = preferences.getString(
+            PRIMARY_RECOGNITION_LANGUAGE_KEY,
+            DEFAULT_PRIMARY_RECOGNITION_LANGUAGE,
+        )
+        val primaryOptions = recognitionLanguagesFor("RU", availableLanguages)
         updateState {
             copy(
                 recognitionLanguages = availableLanguages,
                 selectedRecognitionLanguage = selectedLanguage,
+                selectedPrimaryRecognitionLanguage = savedPrimaryLanguage
+                    ?.takeIf { it in primaryOptions }
+                    ?: DEFAULT_PRIMARY_RECOGNITION_LANGUAGE,
                 installedOnDeviceLanguages = installedOnDeviceLanguages,
                 recognitionSupportChecked = supportChecked,
                 recognitionSupportCheckFailed = supportCheckFailed,
@@ -592,9 +635,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     recognizerAvailable = isOnDeviceRecognizerAvailable(),
                 ),
                 recognitionLanguageStatus = if (languages.isEmpty()) {
-                    "Choose an English locale. Availability depends on the Android recognition service and installed speech packs."
+                    "Choose a locale supported by the Android recognition service and installed speech packs."
                 } else {
-                    "Choose an English locale. Support depends on the Android recognition service."
+                    "Recognition locales depend on the Android recognition service."
                 },
             )
         }
@@ -605,9 +648,24 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun saveRecognitionLanguage(language: String) {
-        if (language !in uiState.recognitionLanguages) return
-        getPreferences(MODE_PRIVATE).edit().putString(RECOGNITION_LANGUAGE_KEY, language).apply()
+    private fun savePrimaryRecognitionLanguage(language: String) {
+        if (language !in recognitionLanguagesFor("RU", uiState.recognitionLanguages)) return
+        getPreferences(MODE_PRIVATE).edit()
+            .putString(PRIMARY_RECOGNITION_LANGUAGE_KEY, language)
+            .apply()
+        updateState { copy(selectedPrimaryRecognitionLanguage = language) }
+    }
+
+    private fun saveStudyRecognitionLanguage(languageCode: String, language: String) {
+        if (language !in recognitionLanguagesFor(languageCode, uiState.recognitionLanguages)) return
+        getPreferences(MODE_PRIVATE).edit()
+            .putString(studyRecognitionPreferenceKey(languageCode), language)
+            .apply()
+        updateState {
+            copy(selectedStudyRecognitionLanguages = selectedStudyRecognitionLanguages +
+                (languageCode.uppercase(Locale.US) to language))
+        }
+        if (languageCode != uiState.studyLanguageCode) return
         updateState {
             copy(
                 selectedRecognitionLanguage = language,
@@ -636,7 +694,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
             Log.d("SpeechVG_Assets", "Assets tree: ${allAssetFiles(fileTree).map { it.assetPath }}")
 
-            val initialSelection = storedSelection ?: allAssetFilePaths(fileTree)
+            val initialSelection = storedSelection?.let { restrictSelectionToOneLanguage(it) }
+                ?: defaultAssetSelection(fileTree)
             val parsedFiles = allAssetFiles(fileTree)
                 .filter { isDictionaryAsset(it.name) }
                 .associate { file ->
@@ -648,6 +707,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
             val hierarchy = practiceDatabase.syncHierarchyTree(
                 applyAssetSelection(fileTree, initialSelection),
             )
+            val studyRecognitionLanguages = dictionaryLanguageFolders(hierarchy).associate { folder ->
+                val languageCode = folder.name.uppercase(Locale.US)
+                languageCode to (
+                    getPreferences(MODE_PRIVATE).getString(
+                        studyRecognitionPreferenceKey(languageCode),
+                        null,
+                    )?.takeIf { it in recognitionLanguagesFor(languageCode, uiState.recognitionLanguages) }
+                        ?: defaultRecognitionLanguage(languageCode)
+                    )
+            }
             val loadedQuestions = linkedMapOf<String, List<Phrase>>()
             allAssetFiles(hierarchy)
                 .filter { isDictionaryAsset(it.name) }
@@ -662,6 +731,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             updateState {
                 copy(
                     assetHierarchy = hierarchy,
+                    selectedStudyRecognitionLanguages = studyRecognitionLanguages,
                     assetQuestions = loadedQuestions,
                     phrases = loadedQuestions
                         .filterKeys { !it.substringAfterLast('/').startsWith("word", ignoreCase = true) }
@@ -692,7 +762,26 @@ class MainActivity : androidx.activity.ComponentActivity() {
         getPreferences(MODE_PRIVATE).edit()
             .putStringSet(SELECTED_ASSET_PATHS_KEY, selectedPaths)
             .apply()
-        updateState { copy(assetHierarchy = nodes) }
+        val languageCode = selectedPaths.firstNotNullOfOrNull(::dictionaryLanguageCode) ?: "EN"
+        val preferences = getPreferences(MODE_PRIVATE)
+        val recognitionLanguage = preferences.getString(
+            studyRecognitionPreferenceKey(languageCode),
+            null,
+        ) ?: if (languageCode == "EN") {
+            preferences.getString(RECOGNITION_LANGUAGE_KEY, DEFAULT_RECOGNITION_LANGUAGE)
+        } else {
+            null
+        } ?: defaultRecognitionLanguage(languageCode)
+        updateState {
+            copy(
+                assetHierarchy = nodes,
+                selectedRecognitionLanguage = recognitionLanguage,
+            )
+        }
+        if (uiState.isActive) {
+            cancelRecognition()
+            startListening(recognitionLanguage)
+        }
     }
 
     private fun loadVoices() {
@@ -714,12 +803,31 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val englishNames = (english.map { it.name } + listOfNotNull(savedEnglish)).distinct()
         val selectedRussian = savedRussian ?: russian.firstOrNull()?.name.orEmpty()
         val selectedEnglish = savedEnglish ?: english.firstOrNull()?.name.orEmpty()
+        val voicesByLanguage = voices
+            .groupBy { it.locale.language.uppercase(Locale.US) }
+            .mapValues { (_, localizedVoices) ->
+                localizedVoices.sortedWith(
+                    compareBy<android.speech.tts.Voice> { it.isNetworkConnectionRequired }
+                        .thenByDescending { it.quality }
+                        .thenBy { it.name },
+                ).map { it.name }
+            }
+        val selectedVoices = voicesByLanguage.mapValues { (languageCode, names) ->
+            val saved = when (languageCode) {
+                "RU" -> selectedRussian
+                "EN" -> selectedEnglish
+                else -> preferences.getString(studyVoicePreferenceKey(languageCode), null)
+            }
+            saved?.takeIf { it in names } ?: names.firstOrNull().orEmpty()
+        }
         updateState {
             copy(
                 russianVoices = russianNames,
                 englishVoices = englishNames,
                 selectedRussianVoice = selectedRussian,
                 selectedEnglishVoice = selectedEnglish,
+                voicesByLanguage = voicesByLanguage,
+                selectedVoicesByLanguage = selectedVoices,
                 voiceStatus = if (
                     russian.isEmpty() || english.isEmpty() ||
                     (savedRussian != null && savedRussian !in russian.map { it.name }) ||
@@ -730,6 +838,17 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     "Text-to-speech voices loaded."
                 },
             )
+        }
+    }
+
+    private fun saveStudyVoice(languageCode: String, name: String) {
+        val available = uiState.voicesByLanguage[languageCode.uppercase(Locale.US)].orEmpty()
+        if (name !in available) return
+        getPreferences(MODE_PRIVATE).edit()
+            .putString(studyVoicePreferenceKey(languageCode), name)
+            .apply()
+        updateState {
+            copy(selectedVoicesByLanguage = selectedVoicesByLanguage + (languageCode.uppercase(Locale.US) to name))
         }
     }
 
@@ -752,13 +871,22 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private fun saveVoice(name: String, russian: Boolean) {
         val key = if (russian) RUSSIAN_VOICE_KEY else ENGLISH_VOICE_KEY
         val legacyKey = if (russian) LEGACY_RUSSIAN_VOICE_KEY else LEGACY_ENGLISH_VOICE_KEY
+        val languageCode = if (russian) "RU" else "EN"
         getPreferences(MODE_PRIVATE).edit()
             .putString(key, name)
+            .putString(studyVoicePreferenceKey(languageCode), name)
             .remove(legacyKey)
             .apply()
         updateState {
-            if (russian) copy(selectedRussianVoice = name, voiceStatus = "Russian voice selection saved.")
-            else copy(selectedEnglishVoice = name, voiceStatus = "English voice selection saved.")
+            if (russian) copy(
+                selectedRussianVoice = name,
+                selectedVoicesByLanguage = selectedVoicesByLanguage + (languageCode to name),
+                voiceStatus = "Russian voice selection saved.",
+            ) else copy(
+                selectedEnglishVoice = name,
+                selectedVoicesByLanguage = selectedVoicesByLanguage + (languageCode to name),
+                voiceStatus = "English voice selection saved.",
+            )
         }
     }
 
@@ -1137,28 +1265,33 @@ class MainActivity : androidx.activity.ComponentActivity() {
             retryAfterUnrecognizedSpeech()
             return
         }
-        if (alternatives.any(::isStartPhrasesCommand) || alternatives.any(::isStartWordsCommand)) {
+        val languageCode = uiState.studyLanguageCode
+        if (alternatives.any { isStartPhrasesCommand(it, languageCode) } ||
+            alternatives.any { isStartWordsCommand(it, languageCode) }
+        ) {
             requestMicrophoneAndStart()
             return
         }
-        if (alternatives.any(::isRepeatCommand)) {
+        if (alternatives.any { isRepeatCommand(it, languageCode) }) {
             beginPrompt()
             return
         }
-        if (alternatives.any(::isSkipCommand)) {
+        if (alternatives.any { isSkipCommand(it, languageCode) }) {
             skipQuestion()
             return
         }
 
-        if (alternatives.any(::isClearRatingCommand)) {
+        if (alternatives.any { isClearRatingCommand(it, languageCode) }) {
             clearRating()
             return
         }
-        if (alternatives.any(::isRatingCommand)) {
+        if (alternatives.any { isRatingCommand(it, languageCode) }) {
             reportRating()
             return
         }
-        val navigationCommand = alternatives.firstNotNullOfOrNull(::parsePhraseNavigationCommand)
+        val navigationCommand = alternatives.firstNotNullOfOrNull {
+            parsePhraseNavigationCommand(it, languageCode)
+        }
         when (navigationCommand) {
             PhraseNavigationCommand.FirstPhrase -> {
                 updateState { copy(currentIndex = 0, reveal = null) }
@@ -1215,9 +1348,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
         if (isComplete) {
             finishHistorySession()
-            speak("Practice complete.", "en-US", ::stopPracticeService)
+            speakStudyLanguage("Practice complete.", ::stopPracticeService)
         } else {
-            speak("Skipping question.", "en-US") { beginPrompt() }
+            speakStudyLanguage("Skipping question.") { beginPrompt() }
         }
     }
     private fun skipQuestion() {
@@ -1244,9 +1377,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
         if (isComplete) {
             finishHistorySession()
-            speak("Practice complete.", "en-US", ::stopPracticeService)
+            speakStudyLanguage("Practice complete.", ::stopPracticeService)
         } else {
-            speak("Skipping question.", "en-US") { beginPrompt() }
+            speakStudyLanguage("Skipping question.") { beginPrompt() }
         }
     }
 
@@ -1298,12 +1431,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
         val spokenReport = if (rating.phraseCount == 0) {
             "No questions answered yet. Your first-try rating is 0 percent."
+        } else if (uiState.studyLanguageCode == "DE") {
+            "Du hast ${rating.phraseCount} Fragen beantwortet. Deine Erstversuchsquote beträgt ${rating.percentage} Prozent."
         } else {
             val questionWord = if (rating.phraseCount == 1) "question" else "questions"
             "You have answered ${rating.phraseCount} $questionWord. Your first-try rating is ${rating.percentage} percent."
         }
         updateState { copy(feedback = feedback, recognitionStatus = "") }
-        speak(spokenReport, "en-US") { startListening(uiState.selectedRecognitionLanguage) }
+        speakStudyLanguage(spokenReport) { startListening(uiState.selectedRecognitionLanguage) }
     }
 
     private fun clearRating() {
@@ -1314,7 +1449,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 recognitionStatus = "",
             )
         }
-        speak("Rating cleared.", "en-US") { startListening(uiState.selectedRecognitionLanguage) }
+        speakStudyLanguage("Rating cleared.") { startListening(uiState.selectedRecognitionLanguage) }
     }
 
     fun normalizeApostrophes(text: String): String =
@@ -1403,7 +1538,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     firstTryRating = firstTryRating.recordAnswer(currentIndex, isCorrect = true),
                 )
             }
-            speak("Correct.", "en-US") {
+            speakStudyLanguage("Correct.") {
                 val nextIndex = uiState.currentIndex + 1
                 if (nextIndex >= uiState.activeQuestions.size) {
                     updateState {
@@ -1415,7 +1550,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         )
                     }
                     finishHistorySession()
-                    speak("Practice complete.", "en-US", ::stopPracticeService)
+                    speakStudyLanguage("Practice complete.", ::stopPracticeService)
                 } else {
                     updateState { copy(currentIndex = nextIndex, reveal = null) }
                     beginPrompt()
@@ -1436,10 +1571,29 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     firstTryRating = firstTryRating.recordAnswer(currentIndex, isCorrect = false),
                 )
             }
-            speak(recognized, "en-US") {
-                speak(phrase.translation, "en-US") { startListening(uiState.selectedRecognitionLanguage) }
+            speak(recognized, uiState.selectedRecognitionLanguage) {
+                speak(phrase.translation, uiState.selectedRecognitionLanguage) {
+                    startListening(uiState.selectedRecognitionLanguage)
+                }
             }
         }
+    }
+
+    private fun speakStudyLanguage(text: String, onFinished: (() -> Unit)? = null) {
+        val localizedText = if (uiState.studyLanguageCode == "DE") {
+            when (text) {
+                "Practice complete." -> "Übung abgeschlossen."
+                "Skipping question." -> "Frage wird übersprungen."
+                "Correct." -> "Richtig."
+                "Rating cleared." -> "Bewertung gelöscht."
+                "No questions answered yet. Your first-try rating is 0 percent." ->
+                    "Du hast noch keine Fragen beantwortet. Deine Erstversuchsquote beträgt null Prozent."
+                else -> text
+            }
+        } else {
+            text
+        }
+        speak(localizedText, uiState.selectedRecognitionLanguage, onFinished)
     }
 
     private fun listenAgain(delayMillis: Long = 250) {
@@ -1482,7 +1636,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
             updateState { copy(recognitionStatus = "Preparing text-to-speech...") }
             return
         }
-        val selected = if (request.language.startsWith("ru")) uiState.selectedRussianVoice else uiState.selectedEnglishVoice
+        val languageCode = Locale.forLanguageTag(request.language).language.uppercase(Locale.US)
+        val selected = uiState.selectedVoicesByLanguage[languageCode]
+            ?: if (languageCode == "RU") uiState.selectedRussianVoice else uiState.selectedEnglishVoice
         val voice = engine.voices.orEmpty().firstOrNull { it.name == selected }
         if (voice != null) engine.voice = voice else engine.language = Locale.forLanguageTag(request.language)
         val id = UUID.randomUUID().toString()
@@ -1753,6 +1909,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private const val LEGACY_RUSSIAN_VOICE_KEY = "russianVoice"
         private const val LEGACY_ENGLISH_VOICE_KEY = "englishVoice"
         private const val RECOGNITION_LANGUAGE_KEY = "voicePractice.recognitionLanguage"
+        private const val PRIMARY_RECOGNITION_LANGUAGE_KEY = "voicePractice.primaryRecognitionLanguage"
+        private const val STUDY_RECOGNITION_LANGUAGE_KEY_PREFIX = "voicePractice.studyRecognitionLanguage"
+        private const val STUDY_VOICE_KEY_PREFIX = "voicePractice.studyVoice"
         private const val OFFLINE_RECOGNITION_KEY = "voicePractice.offlineRecognition"
         private const val SEGMENTED_RECOGNITION_KEY = "voicePractice.segmentedRecognition"
         private const val ANSWER_CHECK_DELAY_KEY = "voicePractice.answerCheckDelayHalfSeconds"
@@ -1769,8 +1928,9 @@ private fun VoicePracticeScreen(
     onImport: () -> Unit,
     onSavePhrases: (String) -> Unit,
     onChooseRussianVoice: (String) -> Unit,
-    onChooseEnglishVoice: (String) -> Unit,
     onChooseRecognitionLanguage: (String) -> Unit,
+    onChooseStudyVoice: (String, String) -> Unit,
+    onChooseStudyRecognitionLanguage: (String, String) -> Unit,
     onOfflineRecognitionChange: (Boolean) -> Unit,
     onSegmentedRecognitionChange: (Boolean) -> Unit,
     onAnswerCheckDelayChange: (Int) -> Unit,
@@ -1785,6 +1945,7 @@ private fun VoicePracticeScreen(
     var historyOpen by remember { mutableStateOf(false) }
     var historyDetailOpen by remember { mutableStateOf(false) }
     var dictionaryOpen by remember { mutableStateOf(false) }
+    var commandsOpen by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1798,11 +1959,12 @@ private fun VoicePracticeScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (settingsOpen || historyOpen || dictionaryOpen || historyDetailOpen) {
+                if (settingsOpen || historyOpen || dictionaryOpen || historyDetailOpen || commandsOpen) {
                     TextButton(onClick = {
                         when {
                             historyDetailOpen -> historyDetailOpen = false
                             dictionaryOpen -> dictionaryOpen = false
+                            commandsOpen -> commandsOpen = false
                             else -> {
                                 historyOpen = false
                                 settingsOpen = false
@@ -1825,6 +1987,17 @@ private fun VoicePracticeScreen(
                                 onClick = {
                                     menuExpanded = false
                                     settingsOpen = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Commands") },
+                                onClick = {
+                                    menuExpanded = false
+                                    commandsOpen = true
+                                    settingsOpen = false
+                                    historyOpen = false
+                                    dictionaryOpen = false
+                                    historyDetailOpen = false
                                 },
                             )
                             DropdownMenuItem(
@@ -1853,7 +2026,7 @@ private fun VoicePracticeScreen(
             }
             Text(
                 text = when {
-                    !state.isActive -> "RU  →  EN"
+                    !state.isActive -> "RU  →  ${state.studyLanguageCode}"
                     state.microphoneEnabled -> "MICROPHONE ON"
                     else -> "MICROPHONE OFF"
                 },
@@ -1916,24 +2089,24 @@ private fun VoicePracticeScreen(
                     Kicker("VOICE")
                     Text("Speech settings", color = Ink, fontSize = 22.sp, fontFamily = FontFamily.Serif)
                     VoicePicker(
-                        label = "Russian source phrase voice",
+                        label = "Primary language speech voice · Russian",
                         voices = state.russianVoices,
                         selected = state.selectedRussianVoice,
                         onSelect = onChooseRussianVoice,
                     )
-                    VoicePicker(
-                        label = "English translation voice",
-                        voices = state.englishVoices,
-                        selected = state.selectedEnglishVoice,
-                        onSelect = onChooseEnglishVoice,
-                    )
                     RecognitionLanguagePicker(
-                        languages = state.recognitionLanguages,
-                        selected = state.selectedRecognitionLanguage,
+                        languages = recognitionLanguagesFor("RU", state.recognitionLanguages),
+                        selected = state.selectedPrimaryRecognitionLanguage,
                         enabled = true,
                         onSelect = onChooseRecognitionLanguage,
+                        label = "Primary language recognizer · Russian",
                     )
-                    Text(state.recognitionLanguageStatus, color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                    Text(
+                        "Study-language speech and recognition settings are available by tapping a language folder in Dictionary.",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2029,6 +2202,10 @@ private fun VoicePracticeScreen(
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
             )
+        } else if (commandsOpen) {
+            VoiceCommandsScreen(
+                languageFolders = dictionaryLanguageFolders(state.assetHierarchy),
+            )
         } else if (dictionaryOpen) {
             AssetDictionaryScreen(
                 assetHierarchy = state.assetHierarchy,
@@ -2036,6 +2213,9 @@ private fun VoicePracticeScreen(
                 status = state.dictionaryStatus,
                 onHierarchyChanged = onHierarchyChanged,
                 onSaveQuestion = onSaveDictionaryQuestion,
+                state = state,
+                onChooseStudyVoice = onChooseStudyVoice,
+                onChooseStudyRecognitionLanguage = onChooseStudyRecognitionLanguage,
             )
         } else if (historyOpen) {
             if (historyDetailOpen) {
@@ -2369,6 +2549,54 @@ private fun allAssetFiles(nodes: List<HierarchyNode>): List<HierarchyNode> =
 private fun allAssetFilePaths(nodes: List<HierarchyNode>): Set<String> =
     allAssetFiles(nodes).mapTo(mutableSetOf()) { it.assetPath }
 
+internal fun dictionaryLanguageCode(assetPath: String): String? {
+    val parts = assetPath.split('/')
+    val dictionaryIndex = parts.indexOf("dictionary")
+    return parts.getOrNull(dictionaryIndex + 1)
+        ?.takeIf { dictionaryIndex >= 0 && it.isNotBlank() }
+        ?.uppercase(Locale.US)
+}
+
+private fun defaultRecognitionLanguage(languageCode: String): String = when (languageCode.uppercase(Locale.US)) {
+    "DE" -> "de-DE"
+    "RU" -> DEFAULT_PRIMARY_RECOGNITION_LANGUAGE
+    else -> DEFAULT_RECOGNITION_LANGUAGE
+}
+
+private fun recognitionLanguagesFor(languageCode: String, allLanguages: List<String>): List<String> {
+    val language = languageCode.lowercase(Locale.US)
+    return (allLanguages.filter { Locale.forLanguageTag(it).language == language } +
+        defaultRecognitionLanguage(languageCode)).distinct()
+}
+
+private fun isDictionaryLanguageFolder(node: HierarchyNode): Boolean =
+    !node.isFile &&
+        node.assetPath.split('/').let { parts ->
+            val dictionaryIndex = parts.indexOf("dictionary")
+            dictionaryIndex >= 0 && dictionaryIndex == parts.lastIndex - 1
+        }
+
+private fun dictionaryLanguageFolders(nodes: List<HierarchyNode>): List<HierarchyNode> =
+    nodes.flatMap { node ->
+        (if (isDictionaryLanguageFolder(node)) listOf(node) else emptyList()) +
+            dictionaryLanguageFolders(node.children)
+    }
+
+private fun restrictSelectionToOneLanguage(paths: Set<String>): Set<String> {
+    val selectedLanguages = paths.mapNotNull(::dictionaryLanguageCode).distinct().sorted()
+    if (selectedLanguages.size <= 1) return paths
+    val retainedLanguage = selectedLanguages.firstOrNull { it == "EN" } ?: selectedLanguages.first()
+    return paths.filterTo(mutableSetOf()) { dictionaryLanguageCode(it) == retainedLanguage }
+}
+
+private fun defaultAssetSelection(nodes: List<HierarchyNode>): Set<String> {
+    val paths = allAssetFilePaths(nodes)
+    val language = paths.mapNotNull(::dictionaryLanguageCode).distinct()
+        .firstOrNull { it == "EN" }
+        ?: paths.mapNotNull(::dictionaryLanguageCode).firstOrNull()
+    return if (language == null) paths else paths.filterTo(mutableSetOf()) { dictionaryLanguageCode(it) == language }
+}
+
 internal fun selectedAssetPaths(nodes: List<HierarchyNode>): Set<String> =
     allAssetFiles(nodes).filter { it.selected }.mapTo(mutableSetOf()) { it.assetPath }
 
@@ -2402,9 +2630,20 @@ internal fun setAssetNodeChecked(
             if (node.assetPath == assetPath) node else findNode(node.children)
         }
     val changed = findNode(nodes)
-    val subtreePaths = changed?.let { allAssetFilePaths(listOf(it)) }.orEmpty()
+    if (changed == null) return nodes
+    val subtreePaths = allAssetFilePaths(listOf(changed))
+    val subtreeLanguages = subtreePaths.mapNotNull(::dictionaryLanguageCode).distinct()
+    if (checked && subtreeLanguages.size > 1) return nodes
     val selectedPaths = selectedAssetPaths(nodes).toMutableSet()
-    if (checked) selectedPaths += subtreePaths else selectedPaths -= subtreePaths
+    if (checked) {
+        val language = subtreeLanguages.singleOrNull()
+        if (language != null) {
+            selectedPaths.retainAll { dictionaryLanguageCode(it) == language }
+        }
+        selectedPaths += subtreePaths
+    } else {
+        selectedPaths -= subtreePaths
+    }
     return applyAssetSelection(nodes, selectedPaths)
 }
 
@@ -2413,6 +2652,7 @@ private fun HierarchyTreePicker(
     nodes: List<HierarchyNode>,
     onNodesChanged: (List<HierarchyNode>) -> Unit,
     onOpenFile: (HierarchyNode) -> Unit,
+    onOpenLanguageFolder: (HierarchyNode) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         nodes.forEach { node ->
@@ -2422,6 +2662,7 @@ private fun HierarchyTreePicker(
                 rootNodes = nodes,
                 onChange = onNodesChanged,
                 onOpenFile = onOpenFile,
+                onOpenLanguageFolder = onOpenLanguageFolder,
             )
         }
     }
@@ -2434,6 +2675,7 @@ private fun HierarchyNodeRow(
     rootNodes: List<HierarchyNode>,
     onChange: (List<HierarchyNode>) -> Unit,
     onOpenFile: (HierarchyNode) -> Unit,
+    onOpenLanguageFolder: (HierarchyNode) -> Unit,
 ) {
     Column {
         Row(
@@ -2450,6 +2692,8 @@ private fun HierarchyNodeRow(
                 onClick = {
                     onChange(setAssetNodeChecked(rootNodes, node.assetPath, !node.selected))
                 },
+                enabled = allAssetFiles(listOf(node))
+                    .mapNotNull { dictionaryLanguageCode(it.assetPath) }.distinct().size <= 1,
             )
             Text(
                 node.name,
@@ -2457,12 +2701,14 @@ private fun HierarchyNodeRow(
                 fontSize = 12.sp,
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(enabled = node.isFile) { onOpenFile(node) },
+                    .clickable(enabled = node.isFile || isDictionaryLanguageFolder(node)) {
+                        if (node.isFile) onOpenFile(node) else onOpenLanguageFolder(node)
+                    },
             )
         }
         if (node.children.isNotEmpty()) {
             node.children.forEach { child ->
-                HierarchyNodeRow(child, depth + 1, rootNodes, onChange, onOpenFile)
+                HierarchyNodeRow(child, depth + 1, rootNodes, onChange, onOpenFile, onOpenLanguageFolder)
             }
         }
     }
@@ -2475,8 +2721,12 @@ private fun AssetDictionaryScreen(
     status: String,
     onHierarchyChanged: (List<HierarchyNode>) -> Unit,
     onSaveQuestion: (String, Long, Long?, String, String, String, Boolean) -> Boolean,
+    state: PracticeUiState,
+    onChooseStudyVoice: (String, String) -> Unit,
+    onChooseStudyRecognitionLanguage: (String, String) -> Unit,
 ) {
     var openedFile by remember { mutableStateOf<HierarchyNode?>(null) }
+    var openedLanguageFolder by remember { mutableStateOf<HierarchyNode?>(null) }
     var questionBeingEdited by remember { mutableStateOf<Phrase?>(null) }
     var questionEditorOpen by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2498,6 +2748,30 @@ private fun AssetDictionaryScreen(
             nodes = assetHierarchy,
             onNodesChanged = onHierarchyChanged,
             onOpenFile = { openedFile = it },
+            onOpenLanguageFolder = { openedLanguageFolder = it },
+        )
+    }
+    openedLanguageFolder?.let { folder ->
+        val languageCode = folder.name.uppercase(Locale.US)
+        val availableVoices = state.voicesByLanguage[languageCode].orEmpty()
+        val selectedVoice = state.selectedVoicesByLanguage[languageCode]
+            ?.takeIf { it in availableVoices }
+            ?: availableVoices.firstOrNull().orEmpty()
+        val recognitionOptions = recognitionLanguagesFor(languageCode, state.recognitionLanguages)
+        val selectedRecognition = state.selectedStudyRecognitionLanguages[languageCode]
+            ?.takeIf { it in recognitionOptions }
+            ?: defaultRecognitionLanguage(languageCode)
+        LanguageFolderSettingsDialog(
+            languageCode = languageCode,
+            voices = availableVoices,
+            selectedVoice = selectedVoice,
+            recognitionLanguages = recognitionOptions,
+            selectedRecognitionLanguage = selectedRecognition,
+            onChooseVoice = { onChooseStudyVoice(languageCode, it) },
+            onChooseRecognitionLanguage = {
+                onChooseStudyRecognitionLanguage(languageCode, it)
+            },
+            onDismiss = { openedLanguageFolder = null },
         )
     }
     openedFile?.let { file ->
@@ -2756,15 +3030,126 @@ private fun VoicePicker(
 }
 
 @Composable
+private fun LanguageFolderSettingsDialog(
+    languageCode: String,
+    voices: List<String>,
+    selectedVoice: String,
+    recognitionLanguages: List<String>,
+    selectedRecognitionLanguage: String,
+    onChooseVoice: (String) -> Unit,
+    onChooseRecognitionLanguage: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = Color.White,
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    "${Locale(languageCode.lowercase(Locale.US)).getDisplayLanguage(Locale.ENGLISH)} settings",
+                    color = Ink,
+                    fontSize = 22.sp,
+                    fontFamily = FontFamily.Serif,
+                )
+                VoicePicker(
+                    label = "$languageCode speech voice",
+                    voices = voices,
+                    selected = selectedVoice,
+                    onSelect = onChooseVoice,
+                )
+                RecognitionLanguagePicker(
+                    languages = recognitionLanguages,
+                    selected = selectedRecognitionLanguage,
+                    enabled = true,
+                    onSelect = onChooseRecognitionLanguage,
+                    label = "$languageCode recognizer",
+                )
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.End),
+                ) { Text("Done", color = GreenDark) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceCommandsScreen(languageFolders: List<HierarchyNode>) {
+    var selectedCommand by remember { mutableStateOf<VoiceCommandDescription?>(null) }
+    var selectedLanguage by remember { mutableStateOf<HierarchyNode?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Commands", color = Ink, fontSize = 28.sp, fontFamily = FontFamily.Serif)
+        when {
+            selectedCommand == null -> {
+                Text("Choose a command group.", color = Muted, fontSize = 13.sp)
+                voiceCommandDescriptions.forEach { command ->
+                    OutlinedButton(
+                        onClick = { selectedCommand = command },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(command.englishName, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Start)
+                    }
+                }
+            }
+            selectedLanguage == null -> {
+                TextButton(onClick = { selectedCommand = null }) { Text("Back", color = GreenDark) }
+                Text("Choose the dictionary language.", color = Muted, fontSize = 13.sp)
+                languageFolders.forEach { folder ->
+                    OutlinedButton(
+                        onClick = { selectedLanguage = folder },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(folder.name, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Start)
+                    }
+                }
+            }
+            else -> {
+                TextButton(onClick = { selectedLanguage = null }) { Text("Back", color = GreenDark) }
+                val command = checkNotNull(selectedCommand)
+                val languageCode = checkNotNull(selectedLanguage).name.uppercase(Locale.US)
+                Text(
+                    "${command.englishName} · $languageCode",
+                    color = Ink,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val synonyms = command.synonymsByLanguage[languageCode].orEmpty()
+                if (synonyms.isEmpty()) {
+                    Text("No command synonyms are defined for this language yet.", color = Muted, fontSize = 13.sp)
+                } else {
+                    synonyms.forEach { synonym ->
+                        Text(
+                            synonym,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Paper, RoundedCornerShape(10.dp))
+                                .padding(12.dp),
+                            color = Ink,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun RecognitionLanguagePicker(
     languages: List<String>,
     selected: String,
     enabled: Boolean,
     onSelect: (String) -> Unit,
+    label: String = "Recognition language",
 ) {
     var expanded by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("English recognition language", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Box {
             OutlinedButton(
                 onClick = { expanded = true },

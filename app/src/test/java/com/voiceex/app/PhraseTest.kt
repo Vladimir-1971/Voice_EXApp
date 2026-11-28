@@ -127,6 +127,57 @@ class PhraseTest {
     }
 
     @Test
+    fun dictionaryFileSelectionStaysWithinOneLanguageFolder() {
+        val tree = listOf(
+            HierarchyNode(
+                name = "dictionary",
+                assetPath = "dictionary",
+                children = listOf(
+                    HierarchyNode(
+                        name = "EN",
+                        assetPath = "dictionary/EN",
+                        children = listOf(
+                            HierarchyNode(
+                                name = "phrases.txt",
+                                assetPath = "dictionary/EN/phrases.txt",
+                                isFile = true,
+                                selected = true,
+                            ),
+                        ),
+                        selected = true,
+                    ),
+                    HierarchyNode(
+                        name = "DE",
+                        assetPath = "dictionary/DE",
+                        children = listOf(
+                            HierarchyNode(name = "phrases.txt", assetPath = "dictionary/DE/phrases.txt", isFile = true),
+                            HierarchyNode(name = "words.txt", assetPath = "dictionary/DE/words.txt", isFile = true),
+                        ),
+                    ),
+                ),
+                indeterminate = true,
+            ),
+        )
+
+        val germanPhraseSelected = setAssetNodeChecked(
+            tree,
+            "dictionary/DE/phrases.txt",
+            checked = true,
+        )
+        assertEquals(setOf("dictionary/DE/phrases.txt"), selectedAssetPaths(germanPhraseSelected))
+
+        val germanFilesSelected = setAssetNodeChecked(
+            germanPhraseSelected,
+            "dictionary/DE/words.txt",
+            checked = true,
+        )
+        assertEquals(
+            setOf("dictionary/DE/phrases.txt", "dictionary/DE/words.txt"),
+            selectedAssetPaths(germanFilesSelected),
+        )
+    }
+
+    @Test
     fun rejectsInvalidWordDictionaryRows() {
         assertTrue(runCatching { WordParser.parse("дом | house") }.isFailure)
         assertTrue(runCatching { WordParser.parse("дом | house | C7") }.isFailure)
@@ -281,5 +332,21 @@ class PhraseTest {
         assertEquals(PhraseNavigationCommand.FirstPhrase, parsePhraseNavigationCommand("First question"))
         assertEquals(PhraseNavigationCommand.FirstPhrase, parsePhraseNavigationCommand("Start from the beginning"))
         assertEquals(null, parsePhraseNavigationCommand("First phrase"))
+    }
+
+    @Test
+    fun detectsGermanCommandsForTheSelectedStudyLanguage() {
+        assertTrue(isStartPhrasesCommand("Phrasen starten", "DE"))
+        assertTrue(isRepeatCommand("Frage wiederholen", "DE"))
+        assertTrue(isSkipCommand("Frage überspringen", "DE"))
+        assertEquals(
+            PhraseNavigationCommand.FirstPhrase,
+            parsePhraseNavigationCommand("Erste Frage", "DE"),
+        )
+        assertEquals(
+            PhraseNavigationCommand.PreviousPhrases(3),
+            parsePhraseNavigationCommand("Gehe zurück drei Fragen", "DE"),
+        )
+        assertFalse(isSkipCommand("Skip question", "DE"))
     }
 }
