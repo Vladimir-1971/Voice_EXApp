@@ -24,8 +24,14 @@ fun questionsFromSelectedAssets(
     .filter { it.key in selectedAssetPaths }
     .flatMap { it.value }
 
+fun isWordDictionaryAsset(assetPath: String): Boolean =
+    assetPath.substringAfterLast('/')
+        .substringBeforeLast('.')
+        .substringAfterLast('_')
+        .startsWith("word", ignoreCase = true)
+
 fun parseAssetQuestions(assetPath: String, content: String): List<Phrase> =
-    if (assetPath.substringAfterLast('/').startsWith("word", ignoreCase = true)) {
+    if (isWordDictionaryAsset(assetPath)) {
         WordParser.parse(content)
     } else {
         PhraseParser.parse(content)

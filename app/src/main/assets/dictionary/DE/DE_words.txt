@@ -1,0 +1,14 @@
+люди | Menschen | A1
+знать | wissen | A1
+говорить | sprechen | A1
+обычно | gewöhnlich | A1
+звуки | Töne | A1
+ртом | Munde | A1
+бумага | Papier | A1
+вещи | Dinge | A1
+буквы | Buchstaben | A1
+слова | Worte | A1
+знаки | Figuren | A2
+гласные звуки | Selbstlauter | B1
+согласные звуки | Mitlauter | B1
+слог | Silbe | A2

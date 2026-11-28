@@ -1,5 +1,6 @@
 package com.voiceex.app
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -73,6 +74,41 @@ class PhraseTest {
             listOf(Phrase("C", "D")),
             parseAssetQuestions("dictionary/EN/phrases.txt", "C | D"),
         )
+        assertEquals(
+            listOf(Phrase("дом", "Haus", cefr = "A1", isWord = true)),
+            parseAssetQuestions("dictionary/DE/DE_words.txt", "дом | Haus | A1"),
+        )
+        assertEquals(
+            listOf(
+                Phrase(
+                    "Когда мы, люди, хотим что-либо узнать или сообщить другим, то обычно говорим.",
+                    "Wo wir Menschen gern etwas wissen oder andern bekannt machen wollen: so sprechen wir gewöhnlich.",
+                ),
+            ),
+            parseAssetQuestions(
+                "dictionary/DE/DE_phrases.txt",
+                "Когда мы, люди, хотим что-либо узнать или сообщить другим, то обычно говорим. | " +
+                    "Wo wir Menschen gern etwas wissen oder andern bekannt machen wollen: so sprechen wir gewöhnlich.",
+            ),
+        )
+    }
+
+    @Test
+    fun parsesGermanDictionaryAssets() {
+        val phrasePath = "dictionary/DE/DE_phrases.txt"
+        val wordPath = "dictionary/DE/DE_words.txt"
+        val phrases = parseAssetQuestions(
+            phrasePath,
+            File("src/main/assets/$phrasePath").readText(),
+        )
+        val words = parseAssetQuestions(
+            wordPath,
+            File("src/main/assets/$wordPath").readText(),
+        )
+
+        assertEquals(5, phrases.size)
+        assertEquals(14, words.size)
+        assertTrue(words.all { it.isWord })
     }
 
     @Test

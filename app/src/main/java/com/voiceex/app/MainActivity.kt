@@ -734,16 +734,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     selectedStudyRecognitionLanguages = studyRecognitionLanguages,
                     assetQuestions = loadedQuestions,
                     phrases = loadedQuestions
-                        .filterKeys { !it.substringAfterLast('/').startsWith("word", ignoreCase = true) }
+                        .filterKeys { !isWordDictionaryAsset(it) }
                         .values
                         .flatten(),
                     wordQuestions = loadedQuestions
-                        .filterKeys { it.substringAfterLast('/').startsWith("word", ignoreCase = true) }
+                        .filterKeys(::isWordDictionaryAsset)
                         .values
                         .flatten(),
                     sourceText = PhraseParser.format(
                         loadedQuestions
-                            .filterKeys { !it.substringAfterLast('/').startsWith("word", ignoreCase = true) }
+                            .filterKeys { !isWordDictionaryAsset(it) }
                             .values
                             .flatten(),
                     ),
@@ -2857,7 +2857,7 @@ private fun AssetDictionaryScreen(
         if (questionEditorOpen) {
             DictionaryQuestionDialog(
                 question = questionBeingEdited,
-                isWord = file.name.startsWith("word", ignoreCase = true),
+                isWord = isWordDictionaryAsset(file.name),
                 onDismiss = { questionEditorOpen = false },
                 onSave = { prompt, translation, cefr ->
                     val hierarchyId = file.id
@@ -2869,7 +2869,7 @@ private fun AssetDictionaryScreen(
                         prompt,
                         translation,
                         cefr,
-                        file.name.startsWith("word", ignoreCase = true),
+                        isWordDictionaryAsset(file.name),
                     )
                     if (saved) questionEditorOpen = false
                     saved
