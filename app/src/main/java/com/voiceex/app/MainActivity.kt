@@ -93,7 +93,7 @@ private val GreenDark = Color(0xFF105B49)
 private val Coral = Color(0xFFC85C47)
 private val Line = Color(0xFFDCE3DC)
 private const val DEFAULT_RECOGNITION_LANGUAGE = "en-US"
-private const val RECOGNITION_POSSIBLY_COMPLETE_SILENCE_MILLIS = 50
+private const val RECOGNITION_POSSIBLY_COMPLETE_SILENCE_MILLIS = 2_000
 private const val RECOGNITION_COMPLETE_SILENCE_MILLIS = 3_000
 private const val MAX_ANSWER_CHECK_DELAY_HALF_SECONDS = 10
 private const val ANSWER_CHECK_DELAY_STEP_MILLIS = 500L
@@ -1012,9 +1012,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
             val alternatives = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 .orEmpty()
-            val segments = recognizedSegments.takeIf { it.isNotEmpty() }
+            val alternativesArray = recognizedSegments.takeIf { it.isNotEmpty() }
                 ?: listOf(ArrayList(alternatives))
-            handleRecognition(alternatives, segments)
+            handleRecognition(alternatives, alternativesArray)
+            recognizedSegments.clear()
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -1076,6 +1077,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
 
         override fun onEndOfSegmentedSession() {
+            if (!finishRecognitionAttempt(attemptId)) return
+            isListening = false
+            awaitingRecognitionResult = false
             val recognizedResult = mutableListOf<String>()
 
             Log.d("SpeechVG", "Итог: $recognizedSegments")
@@ -1086,7 +1090,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
             }
 
-            handleRecognition(recognizedResult, recognizedSegments )
+            handleRecognition(recognizedResult, recognizedSegments)
 
             recognizedSegments.clear()
         }
