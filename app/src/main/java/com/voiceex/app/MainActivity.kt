@@ -142,6 +142,7 @@ private data class PracticeUiState(
     val recognitionSupportChecked: Boolean = false,
     val recognitionSupportCheckFailed: Boolean = false,
     val offlineRecognitionEnabled: Boolean = false,
+    val segmentedRecognitionEnabled: Boolean = true,
     val offlineRecognitionStatus: String = "Checking on-device recognition...",
     val voiceStatus: String = "Loading voices...",
     val answerCheckDelayHalfSeconds: Int = DEFAULT_ANSWER_CHECK_DELAY_HALF_SECONDS,
@@ -201,6 +202,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         loadSavedAnswerCheckDelay()
         loadSavedRecognitionLanguage()
         loadSavedOfflineRecognition()
+        loadSavedSegmentedRecognition()
         initializeSpeech()
         loadAssetDictionaries()
         setContent {
@@ -236,6 +238,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         onChooseEnglishVoice = { saveVoice(it, false) },
                         onChooseRecognitionLanguage = ::saveRecognitionLanguage,
                         onOfflineRecognitionChange = ::saveOfflineRecognition,
+                        onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                         onAnswerCheckDelayChange = ::saveAnswerCheckDelay,
                         onOpenHistory = ::loadHistory,
                         onSaveDictionaryQuestion = ::saveDictionaryQuestion,
@@ -362,6 +365,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
         )
     }
 
+    private fun loadSavedSegmentedRecognition() {
+        uiState = uiState.copy(
+            segmentedRecognitionEnabled = getPreferences(MODE_PRIVATE)
+                .getBoolean(SEGMENTED_RECOGNITION_KEY, true),
+        )
+    }
+
     private fun isOnDeviceRecognizerAvailable(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
@@ -418,6 +428,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 )
             }
         }
+    }
+
+    private fun saveSegmentedRecognition(enabled: Boolean) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(SEGMENTED_RECOGNITION_KEY, enabled).apply()
+        if (uiState.isActive) stopPractice()
+        updateState { copy(segmentedRecognitionEnabled = enabled) }
     }
 
     private fun loadSavedAnswerCheckDelay() {
@@ -898,10 +914,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 RECOGNITION_POSSIBLY_COMPLETE_SILENCE_MILLIS,
             )
 
-            putExtra(
-                RecognizerIntent.EXTRA_SEGMENTED_SESSION,
-                RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS
-            )
+            if (uiState.segmentedRecognitionEnabled) {
+                putExtra(
+                    RecognizerIntent.EXTRA_SEGMENTED_SESSION,
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                )
+            }
 
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
@@ -1009,7 +1027,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
             val alternatives = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 .orEmpty()
-            handleRecognition(alternatives, recognizedSegments)
+            val segments = recognizedSegments.takeIf { it.isNotEmpty() }
+                ?: listOf(ArrayList(alternatives))
+            handleRecognition(alternatives, segments)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -1761,6 +1781,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private const val LEGACY_ENGLISH_VOICE_KEY = "englishVoice"
         private const val RECOGNITION_LANGUAGE_KEY = "voicePractice.recognitionLanguage"
         private const val OFFLINE_RECOGNITION_KEY = "voicePractice.offlineRecognition"
+        private const val SEGMENTED_RECOGNITION_KEY = "voicePractice.segmentedRecognition"
         private const val ANSWER_CHECK_DELAY_KEY = "voicePractice.answerCheckDelayHalfSeconds"
         private const val SELECTED_ASSET_PATHS_KEY = "voicePractice.selectedAssetPaths"
     }
@@ -1778,6 +1799,7 @@ private fun VoicePracticeScreen(
     onChooseEnglishVoice: (String) -> Unit,
     onChooseRecognitionLanguage: (String) -> Unit,
     onOfflineRecognitionChange: (Boolean) -> Unit,
+    onSegmentedRecognitionChange: (Boolean) -> Unit,
     onAnswerCheckDelayChange: (Int) -> Unit,
     onOpenHistory: () -> Unit,
     onSaveDictionaryQuestion: (String, Long, Long?, String, String, String, Boolean) -> Boolean,
@@ -1960,6 +1982,25 @@ private fun VoicePracticeScreen(
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Segmented recognition", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Request speech results in segments when the recognition service supports it.",
+                                color = Muted,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                        Switch(
+                            checked = state.segmentedRecognitionEnabled,
+                            onCheckedChange = onSegmentedRecognitionChange,
+                        )
+                    }
                     Text(state.voiceStatus, color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
                 }
             }
