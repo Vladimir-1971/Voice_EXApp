@@ -29,29 +29,6 @@ class PhraseTest {
     }
 
     @Test
-    fun segmentedRecognitionMustMatchTheWholeAnswerWithoutAddedWords() {
-        val phrase = Phrase("Source phrase", "I am ready")
-
-        assertTrue(phrase.acceptsRecognitionSegments(listOf(listOf("I am"), listOf("ready."))))
-        assertFalse(phrase.acceptsRecognitionSegments(listOf(listOf("I am"), listOf("ready"), listOf("and leave"))))
-        assertFalse(phrase.acceptsRecognitionSegments(listOf(listOf("I am ready and leave"))))
-    }
-
-    @Test
-    fun segmentedRecognitionCanUseAnAlternativeForEachSegment() {
-        val phrase = Phrase("Source phrase", "I am ready")
-
-        assertTrue(
-            phrase.acceptsRecognitionSegments(
-                listOf(
-                    listOf("I am early", "I am"),
-                    listOf("ready"),
-                ),
-            ),
-        )
-    }
-
-    @Test
     fun parsesTabSeparatedAcceptedTranslations() {
         val phrase = PhraseParser.parse("Source phrase\tFirst answer\tSecond answer").single()
 

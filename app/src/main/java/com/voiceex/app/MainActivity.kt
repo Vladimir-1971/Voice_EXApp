@@ -93,7 +93,7 @@ private val GreenDark = Color(0xFF105B49)
 private val Coral = Color(0xFFC85C47)
 private val Line = Color(0xFFDCE3DC)
 private const val DEFAULT_RECOGNITION_LANGUAGE = "en-US"
-private const val RECOGNITION_POSSIBLY_COMPLETE_SILENCE_MILLIS = 2_000
+private const val RECOGNITION_POSSIBLY_COMPLETE_SILENCE_MILLIS = 50
 private const val RECOGNITION_COMPLETE_SILENCE_MILLIS = 3_000
 private const val MAX_ANSWER_CHECK_DELAY_HALF_SECONDS = 10
 private const val ANSWER_CHECK_DELAY_STEP_MILLIS = 500L
@@ -1076,9 +1076,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
 
         override fun onEndOfSegmentedSession() {
-            if (!finishRecognitionAttempt(attemptId)) return
-            isListening = false
-            awaitingRecognitionResult = false
             val recognizedResult = mutableListOf<String>()
 
             Log.d("SpeechVG", "Итог: $recognizedSegments")
@@ -1132,40 +1129,32 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun handleRecognition(alternatives: List<String>, alternativesArray: List<ArrayList<String>>) {
         if (!uiState.isActive) return
-        val recognizedUtterance = if (alternativesArray.size > 1) {
-            recognizedTextFromSegments(alternativesArray)
-        } else {
-            alternativesArray.firstOrNull()?.firstOrNull()
-                ?: alternatives.firstOrNull().orEmpty()
-        }
-        val utteranceAlternatives = listOf(recognizedUtterance)
-            .filter(String::isNotBlank)
-        if (utteranceAlternatives.isEmpty()) {
+        if (alternatives.isEmpty()) {
             retryAfterUnrecognizedSpeech()
             return
         }
-        if (utteranceAlternatives.any(::isStartPhrasesCommand) || utteranceAlternatives.any(::isStartWordsCommand)) {
+        if (alternatives.any(::isStartPhrasesCommand) || alternatives.any(::isStartWordsCommand)) {
             requestMicrophoneAndStart()
             return
         }
-        if (utteranceAlternatives.any(::isRepeatCommand)) {
+        if (alternatives.any(::isRepeatCommand)) {
             beginPrompt()
             return
         }
-        if (utteranceAlternatives.any(::isSkipCommand)) {
+        if (alternatives.any(::isSkipCommand)) {
             skipQuestion()
             return
         }
 
-        if (utteranceAlternatives.any(::isClearRatingCommand)) {
+        if (alternatives.any(::isClearRatingCommand)) {
             clearRating()
             return
         }
-        if (utteranceAlternatives.any(::isRatingCommand)) {
+        if (alternatives.any(::isRatingCommand)) {
             reportRating()
             return
         }
-        val navigationCommand = utteranceAlternatives.firstNotNullOfOrNull(::parsePhraseNavigationCommand)
+        val navigationCommand = alternatives.firstNotNullOfOrNull(::parsePhraseNavigationCommand)
         when (navigationCommand) {
             PhraseNavigationCommand.FirstPhrase -> {
                 updateState { copy(currentIndex = 0, reveal = null) }
@@ -1324,11 +1313,79 @@ class MainActivity : androidx.activity.ComponentActivity() {
         speak("Rating cleared.", "en-US") { startListening(uiState.selectedRecognitionLanguage) }
     }
 
+    fun normalizeApostrophes(text: String): String =
+        text.replace('’', '\'')
+            .replace('‘', '\'')
+            .replace('ʼ', '\'')
+
+    private fun matchesOneSegment(
+        remainingTranslation: StringBuilder,
+        alternativesOneSegmentArray: ArrayList<String>,
+        recognizedError: StringBuilder,
+    ): Boolean {
+        var recognizedSegment = StringBuilder("")
+        alternativesOneSegmentArray.sortByDescending { it.length }
+
+        val matched = alternativesOneSegmentArray.any { value ->
+            val punctuation = "[\\p{P}&&[^'’‘ʼ＇`]]"
+            val regex = Regex(
+                "^${punctuation}*(${normalizeApostrophes(value).map { Regex.escape(it.toString()) }
+                    .joinToString("${punctuation}*")})${punctuation}*(.*)$",
+                RegexOption.IGNORE_CASE,
+            )
+            val match = regex.matchEntire(remainingTranslation)
+            remainingTranslation.replace(
+                0,
+                remainingTranslation.length,
+                match?.groups?.get(2)?.value ?: remainingTranslation.toString(),
+            )
+            recognizedSegment = StringBuilder(match?.groups?.get(1)?.value ?: "")
+            match != null
+        }
+
+        if (recognizedSegment.isEmpty()) {
+            recognizedSegment = StringBuilder(alternativesOneSegmentArray.firstOrNull().orEmpty())
+        }
+        recognizedError.append(recognizedSegment)
+        return matched
+    }
+
+    private fun matchesOneTranslation(
+        translation: StringBuilder,
+        alternativesArray: List<ArrayList<String>>,
+        recognizedError: StringBuilder,
+    ): Boolean {
+        alternativesArray.any { alternatives ->
+            matchesOneSegment(translation, alternatives, recognizedError) && translation.isEmpty()
+        }
+        return translation.isEmpty()
+    }
+
+    private fun matchesPhrase(
+        phrase: Phrase,
+        alternativesArray: List<ArrayList<String>>,
+        recognizedError: StringBuilder,
+    ): Boolean {
+        val recognizedErrorBuffer = StringBuilder("")
+        return phrase.acceptedTranslations.any { translation ->
+            recognizedErrorBuffer.setLength(0)
+            val matched = matchesOneTranslation(
+                StringBuilder(normalizeApostrophes(translation)),
+                alternativesArray,
+                recognizedErrorBuffer,
+            )
+            if (recognizedErrorBuffer.length > recognizedError.length) {
+                recognizedError.replace(0, recognizedError.length, recognizedErrorBuffer.toString())
+            }
+            matched
+        }
+    }
+
     private fun checkAnswer(alternativesArray: List<ArrayList<String>>) {
         val phrase = uiState.activeQuestions.getOrNull(uiState.currentIndex) ?: return
-        val recognized = formatRecognizedAnswer(recognizedTextFromSegments(alternativesArray))
+        val recognizedError = StringBuilder("")
 
-        if (phrase.acceptsRecognitionSegments(alternativesArray)) {
+        if (matchesPhrase(phrase, alternativesArray, recognizedError)) {
             phrase.questionId?.let { questionId ->
                 currentSessionId?.let { sessionId ->
                     recordHistoryChange { practiceDatabase.recordCorrectAnswer(sessionId, questionId) }
@@ -1366,6 +1423,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     recordHistoryChange { practiceDatabase.recordWrongAnswer(sessionId, questionId) }
                 }
             }
+            val recognized = formatRecognizedAnswer(recognizedError.toString())
             updateState {
                 copy(
                     reveal = AnswerReveal(recognized, phrase.acceptedTranslations.joinToString(" / ")),

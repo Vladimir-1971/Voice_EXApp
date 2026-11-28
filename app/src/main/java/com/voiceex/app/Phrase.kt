@@ -17,33 +17,6 @@ data class Phrase(
     }
 }
 
-fun recognizedTextFromSegments(segments: List<List<String>>): String =
-    segments.mapNotNull { it.firstOrNull()?.trim()?.takeIf(String::isNotEmpty) }.joinToString(" ")
-
-fun Phrase.acceptsRecognitionSegments(segments: List<List<String>>): Boolean {
-    val expectedAnswers = acceptedTranslations.map(::normalizeAnswer).filter(String::isNotEmpty).toSet()
-    var possibleAnswers = setOf("")
-
-    for (segment in segments) {
-        val alternatives = segment.map(::normalizeAnswer).filter(String::isNotEmpty).distinct()
-        if (alternatives.isEmpty()) return false
-
-        possibleAnswers = possibleAnswers.flatMap { prefix ->
-            alternatives.map { alternative ->
-                if (prefix.isEmpty()) alternative else "$prefix $alternative"
-            }
-        }.filter { candidate ->
-            expectedAnswers.any { expected ->
-                candidate == expected || expected.startsWith("$candidate ")
-            }
-        }.toSet()
-
-        if (possibleAnswers.isEmpty()) return false
-    }
-
-    return possibleAnswers.any { it in expectedAnswers }
-}
-
 fun questionsFromSelectedAssets(
     assetQuestions: Map<String, List<Phrase>>,
     selectedAssetPaths: Set<String>,
