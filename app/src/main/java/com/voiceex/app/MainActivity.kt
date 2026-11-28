@@ -93,7 +93,7 @@ private val GreenDark = Color(0xFF105B49)
 private val Coral = Color(0xFFC85C47)
 private val Line = Color(0xFFDCE3DC)
 private const val DEFAULT_RECOGNITION_LANGUAGE = "en-US"
-private const val RECOGNITION_POSSIBLY_COMPLETE_SILENCE_MILLIS = 50
+private const val RECOGNITION_POSSIBLY_COMPLETE_SILENCE_MILLIS = 2_000
 private const val RECOGNITION_COMPLETE_SILENCE_MILLIS = 3_000
 private const val MAX_ANSWER_CHECK_DELAY_HALF_SECONDS = 10
 private const val ANSWER_CHECK_DELAY_STEP_MILLIS = 500L
@@ -125,7 +125,7 @@ private data class PracticeUiState(
     val isPracticingWords: Boolean = false,
     val currentIndex: Int = 0,
     val isActive: Boolean = false,
-    val isPaused: Boolean = false,
+    val microphoneEnabled: Boolean = true,
     val feedback: String = "Choose Start to begin.",
     val recognitionStatus: String = "",
     val loadStatus: String = "Loading sample...",
@@ -221,17 +221,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         onHierarchyChanged = ::saveAssetHierarchySelection,
                         onStartPractice = {
                             when {
-                                uiState.isPaused -> resumePractice()
                                 uiState.isActive -> resetPractice()
                                 else -> requestMicrophoneAndStart()
                             }
                         },
-                        onPausePractice = {
-                            when {
-                                uiState.isPaused -> resumePractice()
-                                uiState.isActive -> pausePractice()
-                            }
-                        },
+                        onMicrophoneToggle = ::toggleMicrophone,
                         onImport = ::importPhrases,
                         onSavePhrases = ::savePhrases,
                         onChooseRussianVoice = { saveVoice(it, true) },
@@ -784,7 +778,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             return
         }
         if (!ensureSpeechRecognizer()) return
-        if (uiState.isActive || uiState.isPaused) {
+        if (uiState.isActive) {
             resetPractice()
             return
         }
@@ -792,7 +786,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             copy(
                 currentIndex = 0,
                 isActive = false,
-                isPaused = false,
+                microphoneEnabled = true,
                 feedback = "Starting practice.",
                 recognitionStatus = "",
                 reveal = null,
@@ -805,31 +799,23 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun pausePractice() {
+    private fun toggleMicrophone() {
         if (!uiState.isActive) return
+        val enabled = !uiState.microphoneEnabled
+        if (!enabled) cancelRecognition()
         updateState {
             copy(
-                isActive = false,
-                isPaused = true,
-                recognitionStatus = "Practice paused.",
-                feedback = "Practice paused. Tap Resumption to continue.",
+                microphoneEnabled = enabled,
+                recognitionStatus = if (enabled) {
+                    "Microphone on. Listening for the current answer..."
+                } else {
+                    "Microphone off. The current question and practice session are unchanged."
+                },
             )
         }
-        cancelRecognition()
-        cancelSpeech()
-    }
-
-    private fun resumePractice() {
-        if (!uiState.isPaused) return
-        updateState {
-            copy(
-                isActive = true,
-                isPaused = false,
-                recognitionStatus = "Listen to the source phrase...",
-                feedback = "Say the English translation.",
-            )
+        if (enabled && utteranceId == null && pendingSpeech == null) {
+            startListening(uiState.selectedRecognitionLanguage)
         }
-        beginPrompt()
     }
 
     private fun resetPractice() {
@@ -837,7 +823,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             copy(
                 currentIndex = 0,
                 isActive = false,
-                isPaused = false,
+                microphoneEnabled = true,
                 firstTryRating = FirstTryRating(),
                 reveal = null,
                 feedback = "Choose Start to begin.",
@@ -884,7 +870,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         updateState {
             copy(
                 isActive = true,
-                isPaused = false,
                 reveal = null,
                 feedback = "Say the English translation. Repeat question, skip question, skip 10 questions, previous question, first question, rating, or clear rating are available.",
                 recognitionStatus = "Listen to the source phrase...",
@@ -894,7 +879,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun startListening(language: String) {
-        if (!uiState.isActive) return
+        if (!uiState.isActive || !uiState.microphoneEnabled) return
         offlineRecognitionBlockReason(language)?.let { reason ->
             updateState { copy(recognitionStatus = reason) }
             return
@@ -1091,6 +1076,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
 
         override fun onEndOfSegmentedSession() {
+            if (!finishRecognitionAttempt(attemptId)) return
+            isListening = false
+            awaitingRecognitionResult = false
             val recognizedResult = mutableListOf<String>()
 
             Log.d("SpeechVG", "Итог: $recognizedSegments")
@@ -1144,32 +1132,40 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun handleRecognition(alternatives: List<String>, alternativesArray: List<ArrayList<String>>) {
         if (!uiState.isActive) return
-        if (alternatives.isEmpty()) {
+        val recognizedUtterance = if (alternativesArray.size > 1) {
+            recognizedTextFromSegments(alternativesArray)
+        } else {
+            alternativesArray.firstOrNull()?.firstOrNull()
+                ?: alternatives.firstOrNull().orEmpty()
+        }
+        val utteranceAlternatives = listOf(recognizedUtterance)
+            .filter(String::isNotBlank)
+        if (utteranceAlternatives.isEmpty()) {
             retryAfterUnrecognizedSpeech()
             return
         }
-        if (alternatives.any(::isStartPhrasesCommand) || alternatives.any(::isStartWordsCommand)) {
+        if (utteranceAlternatives.any(::isStartPhrasesCommand) || utteranceAlternatives.any(::isStartWordsCommand)) {
             requestMicrophoneAndStart()
             return
         }
-        if (alternatives.any(::isRepeatCommand)) {
+        if (utteranceAlternatives.any(::isRepeatCommand)) {
             beginPrompt()
             return
         }
-        if (alternatives.any(::isSkipCommand)) {
+        if (utteranceAlternatives.any(::isSkipCommand)) {
             skipQuestion()
             return
         }
 
-        if (alternatives.any(::isClearRatingCommand)) {
+        if (utteranceAlternatives.any(::isClearRatingCommand)) {
             clearRating()
             return
         }
-        if (alternatives.any(::isRatingCommand)) {
+        if (utteranceAlternatives.any(::isRatingCommand)) {
             reportRating()
             return
         }
-        val navigationCommand = alternatives.firstNotNullOfOrNull(::parsePhraseNavigationCommand)
+        val navigationCommand = utteranceAlternatives.firstNotNullOfOrNull(::parsePhraseNavigationCommand)
         when (navigationCommand) {
             PhraseNavigationCommand.FirstPhrase -> {
                 updateState { copy(currentIndex = 0, reveal = null) }
@@ -1199,7 +1195,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             }
             null -> Unit
         }
-        checkAnswerAfterDelay(alternatives, alternativesArray )
+        checkAnswerAfterDelay(alternativesArray)
     }
 
     private fun skip10_Questions() {
@@ -1283,10 +1279,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
         listenAgain()
     }
 
-    private fun checkAnswerAfterDelay(alternatives: List<String>, alternativesArray: List<ArrayList<String>>) {
+    private fun checkAnswerAfterDelay(alternativesArray: List<ArrayList<String>>) {
         val delayMillis = answerCheckDelayMillis(uiState.answerCheckDelayHalfSeconds)
         if (delayMillis == 0L) {
-            checkAnswer(alternatives, alternativesArray )
+            checkAnswer(alternativesArray)
             return
         }
 
@@ -1295,7 +1291,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         pendingAnswerCheck = Runnable {
             pendingAnswerCheck = null
             if (uiState.isActive && uiState.currentIndex == phraseIndex) {
-                checkAnswer(alternatives, alternativesArray )
+                checkAnswer(alternativesArray)
             }
         }.also { mainHandler.postDelayed(it, delayMillis) }
     }
@@ -1328,95 +1324,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
         speak("Rating cleared.", "en-US") { startListening(uiState.selectedRecognitionLanguage) }
     }
 
-    fun normalizeApostrophes(text: String): String =
-        text.replace('’', '\'')
-            .replace('‘', '\'')
-            .replace('ʼ', '\'')
-
-    private fun matchesOneSegment(
-        remainingTranslation: StringBuilder,
-        alternativesOneSegmentArray: ArrayList<String>,
-        recognizedError: StringBuilder
-    ): Boolean
-    {
-        var recognizedSegment : StringBuilder =  StringBuilder( "" )
-        alternativesOneSegmentArray.sortByDescending { it.length }
-
-        val bResult : Boolean           = alternativesOneSegmentArray.any {
-            value ->
-            //val regex       : Regex           = Regex("^(${Regex.escape(normalizeApostrophes(value))})(?:\\.)?(.*)$",RegexOption.IGNORE_CASE )
-            val punctuation = "[\\p{P}&&[^'’‘ʼ＇`]]"
-            val regex: Regex = Regex(
-                "^${punctuation}*(${normalizeApostrophes(value).map { Regex.escape(it.toString()) }
-                    .joinToString("${punctuation}*")})${punctuation}*(.*)$"
-                , RegexOption.IGNORE_CASE
-            )
-            val match       : MatchResult?    = regex.matchEntire(remainingTranslation)
-            remainingTranslation.replace(0, remainingTranslation.length, match?.groups?.get(2)?.value ?: remainingTranslation.toString() )
-            recognizedSegment                 = StringBuilder( match?.groups?.get(1)?.value ?: "" )
-            match                             != null
-        }
-
-        recognizedSegment = StringBuilder(
-            recognizedSegment.ifEmpty {
-                alternativesOneSegmentArray.firstOrNull().orEmpty()
-            }
-        )
-
-        recognizedError.append( recognizedSegment )
-
-        return bResult
-    }
-
-    private fun matchesOneTranslation(
-        strTranslation: StringBuilder,
-        alternativesArray: List<ArrayList<String>>,
-        recognizedError: StringBuilder
-    ): Boolean
-    {
-        alternativesArray.any {
-            value->
-            matchesOneSegment( strTranslation, value, recognizedError)
-                    && strTranslation.isEmpty()
-        }
-
-        return strTranslation.isEmpty()
-    }
-
-    private fun matchesPhrase(
-        phrase: Phrase,
-        alternativesArray: List<ArrayList<String>>,
-        recognizedError: StringBuilder
-    ): Boolean
-    {
-        var recognizedErrorBuffer: StringBuilder = StringBuilder( "" )
-
-        val bResult : Boolean = phrase.acceptedTranslations.any {
-            value->
-            recognizedErrorBuffer.setLength( 0 )
-            val matchesResult: Boolean = matchesOneTranslation( StringBuilder( normalizeApostrophes( value ) ), alternativesArray, recognizedErrorBuffer )
-            recognizedErrorBuffer
-                .takeIf { it.length > recognizedError.length }
-                ?.let { recognizedError.replace(0, recognizedError.length, it.toString()) }
-            matchesResult
-        }
-
-        return bResult
-    }
-
-    private fun checkAnswer(alternatives: List<String>, alternativesArray: List<ArrayList<String>>) {
+    private fun checkAnswer(alternativesArray: List<ArrayList<String>>) {
         val phrase = uiState.activeQuestions.getOrNull(uiState.currentIndex) ?: return
-        //var remainingExpression = phrase::acceptsTranslation
-        var recognizedError : StringBuilder = StringBuilder( "" )
+        val recognized = formatRecognizedAnswer(recognizedTextFromSegments(alternativesArray))
 
-        alternativesArray.forEachIndexed { arrayIndex, stringArray ->
-            stringArray.forEachIndexed { elementIndex, value ->
-                Log.d("SpeechVG", "Массив $arrayIndex, элемент $elementIndex: $value")
-
-            }
-        }
-
-        if (alternatives.any(phrase::acceptsTranslation) && false || matchesPhrase(phrase, alternativesArray, recognizedError)) {
+        if (phrase.acceptsRecognitionSegments(alternativesArray)) {
             phrase.questionId?.let { questionId ->
                 currentSessionId?.let { sessionId ->
                     recordHistoryChange { practiceDatabase.recordCorrectAnswer(sessionId, questionId) }
@@ -1454,7 +1366,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     recordHistoryChange { practiceDatabase.recordWrongAnswer(sessionId, questionId) }
                 }
             }
-            val recognized = formatRecognizedAnswer( recognizedError.toString() ) //alternatives.firstOrNull().orEmpty())
             updateState {
                 copy(
                     reveal = AnswerReveal(recognized, phrase.acceptedTranslations.joinToString(" / ")),
@@ -1559,7 +1470,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         updateState {
             copy(
                 isActive = false,
-                isPaused = false,
+                microphoneEnabled = true,
                 recognitionStatus = "Practice stopped.",
                 feedback = "Choose Start to begin.",
             )
@@ -1792,7 +1703,7 @@ private fun VoicePracticeScreen(
     state: PracticeUiState,
     onHierarchyChanged: (List<HierarchyNode>) -> Unit,
     onStartPractice: () -> Unit,
-    onPausePractice: () -> Unit,
+    onMicrophoneToggle: () -> Unit,
     onImport: () -> Unit,
     onSavePhrases: (String) -> Unit,
     onChooseRussianVoice: (String) -> Unit,
@@ -1879,8 +1790,12 @@ private fun VoicePracticeScreen(
                 Text("Voice Practice", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
             Text(
-                text = if (state.isActive) "MICROPHONE ACTIVE" else "RU  →  EN",
-                color = if (state.isActive) GreenDark else Muted,
+                text = when {
+                    !state.isActive -> "RU  →  EN"
+                    state.microphoneEnabled -> "MICROPHONE ON"
+                    else -> "MICROPHONE OFF"
+                },
+                color = if (state.isActive && state.microphoneEnabled) GreenDark else Muted,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -2183,27 +2098,27 @@ private fun VoicePracticeScreen(
                             enabled = state.activeQuestions.isNotEmpty(),
                             modifier = Modifier.weight(1f).height(50.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (state.isActive || state.isPaused) GreenDark else Green,
+                                containerColor = if (state.isActive) GreenDark else Green,
                             ),
                             shape = RoundedCornerShape(12.dp),
                         ) {
                             Text(
-                                if (state.isActive || state.isPaused) "Reset" else "Start",
+                                if (state.isActive) "Reset" else "Start",
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
                         Button(
-                            onClick = onPausePractice,
-                            enabled = state.isActive || state.isPaused,
+                            onClick = onMicrophoneToggle,
+                            enabled = state.isActive,
                             modifier = Modifier.weight(1f).height(50.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (state.isActive || state.isPaused) Green else Color(0xFFE7E9E5),
-                                contentColor = if (state.isActive || state.isPaused) Color.White else Muted,
+                                containerColor = if (state.isActive) Green else Color(0xFFE7E9E5),
+                                contentColor = if (state.isActive) Color.White else Muted,
                             ),
                             shape = RoundedCornerShape(12.dp),
                         ) {
                             Text(
-                                if (state.isPaused) "Resumption" else "Pause",
+                                if (state.microphoneEnabled) "Turn mic off" else "Turn mic on",
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
