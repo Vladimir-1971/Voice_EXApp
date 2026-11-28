@@ -240,7 +240,7 @@ private val spokenPhraseCounts = mapOf(
 )
 
 private val englishPreviousPhrasesPattern =
-    Regex("^(?:(?:go )?skip|back|previous|go to previous|return to previous) (.+) questions?$")
+    Regex("^(?:(?:go )?skip|go back|back|previous|go to previous|return to previous) (.+) questions?$")
 
 fun parsePhraseNavigationCommand(value: String): PhraseNavigationCommand? {
     val normalized = normalizeSpeech(value)
