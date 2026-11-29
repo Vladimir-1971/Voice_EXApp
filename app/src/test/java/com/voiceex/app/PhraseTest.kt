@@ -50,10 +50,40 @@ class PhraseTest {
         assertEquals("A1", words[0].cefr)
         assertTrue(words.all { it.isWord })
         assertEquals(
-            "дом | house | A1\nокружающая среда | environment | B1\nслово | word | A1",
+            "0 | дом | house | A1\n0 | окружающая среда | environment | B1\n0 | слово | word | A1",
             WordParser.format(words),
         )
         assertFalse(PhraseParser.parse("Доброе утро | Good morning").single().isWord)
+    }
+
+    @Test
+    fun parsesFrequencyAsLeadingColumnAndDefaultsItToZeroWhenMissing() {
+        val phraseWithFrequency = PhraseParser.parse("12 | Guten Morgen | Доброе утро | Доброе утро!").single()
+        val phraseWithoutFrequency = PhraseParser.parse("Guten Morgen | Доброе утро").single()
+        val wordWithFrequency = WordParser.parse("7 | Haus | дом | A1").single()
+        val wordWithoutFrequency = WordParser.parse("Haus | дом | A1").single()
+
+        assertEquals(12, phraseWithFrequency.frequency)
+        assertEquals(listOf("Доброе утро", "Доброе утро!"), phraseWithFrequency.acceptedTranslations)
+        assertEquals(0, phraseWithoutFrequency.frequency)
+        assertEquals(7, wordWithFrequency.frequency)
+        assertEquals(0, wordWithoutFrequency.frequency)
+    }
+
+    @Test
+    fun reversesQuestionAndAnswerByStudyLanguageDirection() {
+        val germanQuestion = Phrase(prompt = "дом", translation = "Haus")
+            .withDirectionReversed(reversed = true, studyLanguageCode = "DE")
+        val englishQuestion = Phrase(prompt = "дом", translation = "house")
+            .withDirectionReversed(reversed = false, studyLanguageCode = "EN")
+
+        assertEquals("Haus", germanQuestion.prompt)
+        assertEquals("дом", germanQuestion.translation)
+        assertEquals(listOf("дом"), germanQuestion.acceptedTranslations)
+        assertEquals("DE", germanQuestion.promptLanguageCode)
+        assertEquals("RU", germanQuestion.answerLanguageCode)
+        assertEquals("дом", englishQuestion.prompt)
+        assertEquals("EN", englishQuestion.answerLanguageCode)
     }
 
     @Test

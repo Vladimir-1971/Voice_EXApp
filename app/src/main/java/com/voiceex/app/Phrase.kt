@@ -10,11 +10,36 @@ data class Phrase(
     val questionId: Long? = null,
     val cefr: String = CefrEstimator.estimate(translation),
     val isWord: Boolean = false,
+    val frequency: Int = 0,
+    val errorCount: Int = 0,
+    val hierarchyId: Long? = null,
+    val assetPath: String = "",
+    val promptLanguageCode: String = "RU",
+    val answerLanguageCode: String = "EN",
 ) {
     fun acceptsTranslation(answer: String): Boolean {
         val normalizedAnswer = normalizeAnswer(answer)
         return acceptedTranslations.any { normalizeAnswer(it) == normalizedAnswer }
     }
+}
+
+fun Phrase.withDirectionReversed(
+    reversed: Boolean,
+    studyLanguageCode: String,
+    primaryLanguageCode: String = "RU",
+): Phrase {
+    val studyCode = studyLanguageCode.uppercase(Locale.US)
+    val primaryCode = primaryLanguageCode.uppercase(Locale.US)
+    if (!reversed) {
+        return copy(promptLanguageCode = primaryCode, answerLanguageCode = studyCode)
+    }
+    return copy(
+        prompt = translation,
+        translation = prompt,
+        acceptedTranslations = listOf(prompt),
+        promptLanguageCode = studyCode,
+        answerLanguageCode = primaryCode,
+    )
 }
 
 fun questionsFromSelectedAssets(
@@ -79,17 +104,21 @@ object PhraseParser {
                 if (line.isBlank()) null
                 else throw IllegalArgumentException("Line ${index + 1} is missing a | or tab separator")
             } else {
-                val fields = line.split(delimiter).map(String::trim)
+                val rawFields = line.split(delimiter).map(String::trim)
+                val hasFrequency = rawFields.size >= 3 && rawFields.first().toIntOrNull() != null
+                val frequency = if (hasFrequency) rawFields.first().toInt() else 0
+                require(frequency >= 0) { "Frequency on line ${index + 1} cannot be negative" }
+                val fields = if (hasFrequency) rawFields.drop(1) else rawFields
                 if (fields.size < 2 || fields.any(String::isEmpty)) {
                     throw IllegalArgumentException("Check the source phrase and translation on line ${index + 1}")
                 }
-                Phrase(fields.first(), fields[1], fields.drop(1))
+                Phrase(fields.first(), fields[1], fields.drop(1), frequency = frequency)
             }
         }
     }
 
     fun format(phrases: List<Phrase>): String = phrases.joinToString("\n") { phrase ->
-        (listOf(phrase.prompt) + phrase.acceptedTranslations).joinToString(" | ")
+        (listOf(phrase.frequency.toString(), phrase.prompt) + phrase.acceptedTranslations).joinToString(" | ")
     }
 }
 
@@ -98,7 +127,11 @@ object WordParser {
         content.removePrefix("\uFEFF").lines().mapIndexedNotNull { index, line ->
             if (line.isBlank()) return@mapIndexedNotNull null
             val delimiter = if ('\t' in line) '\t' else '|'
-            val fields = line.split(delimiter).map(String::trim)
+            val rawFields = line.split(delimiter).map(String::trim)
+            val hasFrequency = rawFields.size == 4 && rawFields.first().toIntOrNull() != null
+            val frequency = if (hasFrequency) rawFields.first().toInt() else 0
+            require(frequency >= 0) { "Frequency on line ${index + 1} cannot be negative" }
+            val fields = if (hasFrequency) rawFields.drop(1) else rawFields
             if (fields.size != 3 || fields.any(String::isEmpty)) {
                 throw IllegalArgumentException("Line ${index + 1} must contain a Russian word, translation, and CEFR level")
             }
@@ -111,11 +144,12 @@ object WordParser {
                 translation = fields[1],
                 cefr = cefr,
                 isWord = true,
+                frequency = frequency,
             )
         }
 
     fun format(words: List<Phrase>): String = words.joinToString("\n") { word ->
-        "${word.prompt} | ${word.translation} | ${word.cefr}"
+        "${word.frequency} | ${word.prompt} | ${word.translation} | ${word.cefr}"
     }
 }
 

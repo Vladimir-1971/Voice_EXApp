@@ -99,6 +99,9 @@ private const val RECOGNITION_COMPLETE_SILENCE_MILLIS = 3_000
 private const val MAX_ANSWER_CHECK_DELAY_HALF_SECONDS = 10
 private const val ANSWER_CHECK_DELAY_STEP_MILLIS = 500L
 private const val DEFAULT_ANSWER_CHECK_DELAY_HALF_SECONDS = 0
+private const val DEFAULT_ERROR_INCREMENT = 5
+private const val MAX_ERROR_INCREMENT = 10
+private const val PRIMARY_LANGUAGE_CODE = "RU"
 private val COMMON_ENGLISH_RECOGNITION_LANGUAGES = listOf(
     "en-US",
     "en-GB",
@@ -157,6 +160,10 @@ private data class PracticeUiState(
     val offlineRecognitionStatus: String = "Checking on-device recognition...",
     val voiceStatus: String = "Loading voices...",
     val answerCheckDelayHalfSeconds: Int = DEFAULT_ANSWER_CHECK_DELAY_HALF_SECONDS,
+    val errorIncrement: Int = DEFAULT_ERROR_INCREMENT,
+    val directionReversedByAssetPath: Map<String, Boolean> = emptyMap(),
+    val practiceQuestionOverride: List<Phrase>? = null,
+    val workOnMistakesAvailable: Boolean = false,
     val historySessions: List<PracticeSessionHistory> = emptyList(),
     val historyDetails: List<SessionQuestionDetail> = emptyList(),
     val historyDetailTitle: String = "",
@@ -166,11 +173,44 @@ private data class PracticeUiState(
     val assetQuestions: Map<String, List<Phrase>> = emptyMap(),
 ) {
     val activeQuestions: List<Phrase>
-        get() = questionsFromSelectedAssets(assetQuestions, selectedAssetPaths(assetHierarchy))
+        get() = practiceQuestionOverride ?: run {
+            val selectedPaths = selectedAssetPaths(assetHierarchy)
+            assetQuestions.entries
+                .filter { it.key in selectedPaths }
+                .flatMap { (assetPath, questions) ->
+                    val languageCode = dictionaryLanguageCode(assetPath) ?: "EN"
+                    questions.map { question ->
+                        question.copy(assetPath = assetPath)
+                            .withDirectionReversed(
+                                reversed = directionReversedByAssetPath[assetPath] == true,
+                                studyLanguageCode = languageCode,
+                                primaryLanguageCode = PRIMARY_LANGUAGE_CODE,
+                            )
+                    }
+                }
+                .sortedWith(
+                    compareByDescending<Phrase> { it.errorCount }
+                        .thenByDescending { it.frequency }
+                        .thenBy { it.questionId ?: Long.MAX_VALUE },
+                )
+        }
     val studyLanguageCode: String
         get() = selectedAssetPaths(assetHierarchy)
             .firstNotNullOfOrNull(::dictionaryLanguageCode)
             ?: "EN"
+    val currentAnswerRecognitionLanguage: String
+        get() {
+            val answerCode = activeQuestions.getOrNull(currentIndex)?.answerLanguageCode ?: studyLanguageCode
+            return if (answerCode == PRIMARY_LANGUAGE_CODE) {
+                selectedPrimaryRecognitionLanguage
+            } else {
+                selectedStudyRecognitionLanguages[answerCode] ?: defaultRecognitionLanguage(answerCode)
+            }
+        }
+    val currentQuestionDirection: String
+        get() = activeQuestions.getOrNull(currentIndex)?.let {
+            "${it.promptLanguageCode} → ${it.answerLanguageCode}"
+        } ?: "$PRIMARY_LANGUAGE_CODE → $studyLanguageCode"
 }
 
 class MainActivity : androidx.activity.ComponentActivity() {
@@ -196,6 +236,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var practiceServiceStarted = false
     private lateinit var practiceDatabase: PracticeDatabase
     private var currentSessionId: Long? = null
+    private var lastCompletedSessionId: Long? = null
+    private var currentSessionQuestionId: Long? = null
+    private var isWorkingOnMistakes = false
 
     private val microphonePermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -215,6 +258,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             .remove(FIRST_TRY_CORRECT_KEY)
             .apply()
         loadSavedAnswerCheckDelay()
+        loadSavedErrorIncrement()
         loadSavedRecognitionLanguage()
         loadSavedOfflineRecognition()
         loadSavedSegmentedRecognition()
@@ -237,6 +281,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         onStartPractice = {
                             when {
                                 uiState.isActive -> resetPractice()
+                                uiState.workOnMistakesAvailable -> startWorkOnMistakes(lastCompletedSessionId)
                                 else -> requestMicrophoneAndStart()
                             }
                         },
@@ -250,8 +295,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         onOfflineRecognitionChange = ::saveOfflineRecognition,
                         onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                         onAnswerCheckDelayChange = ::saveAnswerCheckDelay,
+                        onErrorIncrementChange = ::saveErrorIncrement,
                         onOpenHistory = ::loadHistory,
                         onSaveDictionaryQuestion = ::saveDictionaryQuestion,
+                        onToggleDictionaryDirection = ::toggleDictionaryDirection,
                         onShowHistoryDetails = ::showHistoryDetails,
                     )
                 }
@@ -371,6 +418,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private fun studyVoicePreferenceKey(languageCode: String): String =
         "$STUDY_VOICE_KEY_PREFIX.${languageCode.uppercase(Locale.US)}"
 
+    private fun directionPreferenceKey(assetPath: String): String =
+        "voicePractice.direction.$assetPath"
+
     private fun loadSavedOfflineRecognition() {
         uiState = uiState.copy(
             offlineRecognitionEnabled = getPreferences(MODE_PRIVATE)
@@ -468,6 +518,19 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val boundedSteps = halfSeconds.coerceIn(0, MAX_ANSWER_CHECK_DELAY_HALF_SECONDS)
         getPreferences(MODE_PRIVATE).edit().putInt(ANSWER_CHECK_DELAY_KEY, boundedSteps).apply()
         updateState { copy(answerCheckDelayHalfSeconds = boundedSteps) }
+    }
+
+    private fun loadSavedErrorIncrement() {
+        val saved = getPreferences(MODE_PRIVATE)
+            .getInt(ERROR_INCREMENT_KEY, DEFAULT_ERROR_INCREMENT)
+            .coerceIn(0, MAX_ERROR_INCREMENT)
+        uiState = uiState.copy(errorIncrement = saved)
+    }
+
+    private fun saveErrorIncrement(value: Int) {
+        val bounded = value.coerceIn(0, MAX_ERROR_INCREMENT)
+        getPreferences(MODE_PRIVATE).edit().putInt(ERROR_INCREMENT_KEY, bounded).apply()
+        updateState { copy(errorIncrement = bounded) }
     }
 
     private fun loadRecognitionLanguages() {
@@ -642,9 +705,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
             )
         }
         if (uiState.isActive && uiState.offlineRecognitionEnabled) {
-            offlineRecognitionBlockReason(uiState.selectedRecognitionLanguage)?.let { reason ->
+            offlineRecognitionBlockReason(uiState.currentAnswerRecognitionLanguage)?.let { reason ->
                 updateState { copy(recognitionStatus = reason) }
-            } ?: startListening(uiState.selectedRecognitionLanguage)
+            } ?: startListening(uiState.currentAnswerRecognitionLanguage)
         }
     }
 
@@ -654,6 +717,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
             .putString(PRIMARY_RECOGNITION_LANGUAGE_KEY, language)
             .apply()
         updateState { copy(selectedPrimaryRecognitionLanguage = language) }
+        if (uiState.isActive && uiState.currentAnswerRecognitionLanguage == language) {
+            cancelRecognition()
+            startListening(language)
+        }
     }
 
     private fun saveStudyRecognitionLanguage(languageCode: String, language: String) {
@@ -679,9 +746,19 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 ),
             )
         }
-        if (uiState.isActive) {
+        if (uiState.isActive && uiState.currentAnswerRecognitionLanguage == language) {
             cancelRecognition()
             startListening(language)
+        }
+    }
+
+    private fun toggleDictionaryDirection(assetPath: String) {
+        val reversed = uiState.directionReversedByAssetPath[assetPath] != true
+        getPreferences(MODE_PRIVATE).edit()
+            .putBoolean(directionPreferenceKey(assetPath), reversed)
+            .apply()
+        updateState {
+            copy(directionReversedByAssetPath = directionReversedByAssetPath + (assetPath to reversed))
         }
     }
 
@@ -717,6 +794,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         ?: defaultRecognitionLanguage(languageCode)
                     )
             }
+            val directions = allAssetFiles(hierarchy).associate { file ->
+                file.assetPath to getPreferences(MODE_PRIVATE)
+                    .getBoolean(directionPreferenceKey(file.assetPath), false)
+            }
             val loadedQuestions = linkedMapOf<String, List<Phrase>>()
             allAssetFiles(hierarchy)
                 .filter { isDictionaryAsset(it.name) }
@@ -726,12 +807,15 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     hierarchyId,
                     parsedFiles.getValue(file.assetPath),
                 )
-                loadedQuestions[file.assetPath] = questions
+                loadedQuestions[file.assetPath] = questions.map {
+                    it.copy(assetPath = file.assetPath, hierarchyId = hierarchyId)
+                }
             }
             updateState {
                 copy(
                     assetHierarchy = hierarchy,
                     selectedStudyRecognitionLanguages = studyRecognitionLanguages,
+                    directionReversedByAssetPath = directions,
                     assetQuestions = loadedQuestions,
                     phrases = loadedQuestions
                         .filterKeys { !isWordDictionaryAsset(it) }
@@ -892,7 +976,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun requestMicrophoneAndStart() {
         val selectedAssetPaths = selectedAssetPaths(uiState.assetHierarchy)
-        if (selectedAssetPaths.isEmpty()) {
+        if (uiState.practiceQuestionOverride == null && selectedAssetPaths.isEmpty()) {
             updateState { copy(recognitionStatus = "No asset nodes are selected for testing.") }
             return
         }
@@ -901,7 +985,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             updateState { copy(recognitionStatus = "The selected assets contain no practice questions.") }
             return
         }
-        offlineRecognitionBlockReason(uiState.selectedRecognitionLanguage)?.let { reason ->
+        offlineRecognitionBlockReason(uiState.currentAnswerRecognitionLanguage)?.let { reason ->
             updateState { copy(recognitionStatus = reason) }
             return
         }
@@ -913,6 +997,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         updateState {
             copy(
                 currentIndex = 0,
+                practiceQuestionOverride = uiState.practiceQuestionOverride,
                 isActive = false,
                 microphoneEnabled = true,
                 feedback = "Starting practice.",
@@ -921,6 +1006,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             )
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            currentSessionQuestionId = null
             beginPrompt()
         } else {
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -942,11 +1028,17 @@ class MainActivity : androidx.activity.ComponentActivity() {
             )
         }
         if (enabled && utteranceId == null && pendingSpeech == null) {
-            startListening(uiState.selectedRecognitionLanguage)
+            startListening(uiState.currentAnswerRecognitionLanguage)
         }
     }
 
     private fun resetPractice() {
+        val sourceSessionId = currentSessionId
+        cancelRecognition()
+        cancelSpeech()
+        stopPracticeService()
+        finishHistorySession()
+        currentSessionQuestionId = null
         updateState {
             copy(
                 currentIndex = 0,
@@ -958,10 +1050,101 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 recognitionStatus = "Practice reset.",
             )
         }
-        cancelRecognition()
-        cancelSpeech()
-        stopPracticeService()
-        finishHistorySession()
+        if (sourceSessionId != null) {
+            startWorkOnMistakes(sourceSessionId)
+        }
+    }
+
+    private fun startWorkOnMistakes(sourceSessionId: Long?) {
+        if (sourceSessionId == null) return
+        val questions = runCatching { workOnMistakeQuestions(sourceSessionId) }
+            .onFailure { error ->
+                updateState { copy(recognitionStatus = "Could not load work-on-mistakes questions: ${error.message}") }
+            }
+            .getOrNull() ?: return
+        if (questions.isEmpty()) {
+            lastCompletedSessionId = null
+            isWorkingOnMistakes = false
+            updateState {
+                copy(
+                    practiceQuestionOverride = null,
+                    workOnMistakesAvailable = false,
+                    recognitionStatus = "This session has no questions with mistakes.",
+                )
+            }
+            return
+        }
+        lastCompletedSessionId = null
+        isWorkingOnMistakes = true
+        currentSessionQuestionId = null
+        updateState {
+            copy(
+                practiceQuestionOverride = questions,
+                workOnMistakesAvailable = false,
+                currentIndex = 0,
+                firstTryRating = FirstTryRating(),
+                reveal = null,
+                feedback = "Work on mistakes: each question with errors is repeated five times.",
+                recognitionStatus = "",
+            )
+        }
+        requestMicrophoneAndStart()
+    }
+
+    private fun workOnMistakeQuestions(sessionId: Long): List<Phrase> {
+        val assetPathsByHierarchyId = allAssetFiles(uiState.assetHierarchy)
+            .mapNotNull { file -> file.id?.let { it to file.assetPath } }
+            .toMap()
+        return practiceDatabase.loadWorkOnMistakes(sessionId).map { question ->
+            val assetPath = question.hierarchyId?.let(assetPathsByHierarchyId::get).orEmpty()
+            val studyLanguageCode = dictionaryLanguageCode(assetPath) ?: uiState.studyLanguageCode
+            question.copy(assetPath = assetPath)
+                .withDirectionReversed(
+                    reversed = uiState.directionReversedByAssetPath[assetPath] == true,
+                    studyLanguageCode = studyLanguageCode,
+                        primaryLanguageCode = PRIMARY_LANGUAGE_CODE,
+                )
+        }
+    }
+
+    private fun finishPracticeRound(): Boolean {
+        val sessionId = finishHistorySession() ?: return false
+        currentSessionQuestionId = null
+        val mistakes = runCatching { workOnMistakeQuestions(sessionId) }
+            .onFailure { error ->
+                updateState { copy(recognitionStatus = "Could not check remaining mistakes: ${error.message}") }
+            }
+            .getOrNull() ?: emptyList()
+        if (isWorkingOnMistakes && mistakes.isNotEmpty()) {
+            updateState {
+                copy(
+                    practiceQuestionOverride = mistakes,
+                    currentIndex = 0,
+                    isActive = false,
+                    reveal = null,
+                    feedback = "Starting the next work-on-mistakes round.",
+                    recognitionStatus = "",
+                )
+            }
+            requestMicrophoneAndStart()
+            return true
+        }
+        if (isWorkingOnMistakes) {
+            isWorkingOnMistakes = false
+            lastCompletedSessionId = null
+            updateState {
+                copy(
+                    practiceQuestionOverride = null,
+                    workOnMistakesAvailable = false,
+                )
+            }
+        } else {
+            lastCompletedSessionId = sessionId.takeIf { mistakes.isNotEmpty() }
+            updateState {
+                copy(workOnMistakesAvailable = mistakes.isNotEmpty())
+            }
+        }
+        return false
     }
 
     private fun beginPrompt() {
@@ -987,6 +1170,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         if (!uiState.isActive && currentSessionId == null) {
             try {
                 currentSessionId = practiceDatabase.startSession()
+                currentSessionQuestionId = null
             } catch (error: SQLiteException) {
                 stopPracticeService()
                 updateState { copy(recognitionStatus = "Could not start session history: ${error.message}") }
@@ -999,11 +1183,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
             copy(
                 isActive = true,
                 reveal = null,
-                feedback = "Say the English translation. Repeat question, skip question, skip 10 questions, previous question, first question, rating, or clear rating are available.",
+                feedback = "Say the ${Locale(phrase.answerLanguageCode.lowercase(Locale.US)).getDisplayLanguage(Locale.ENGLISH)} translation. Repeat, skip, navigate, rating, and clear rating voice commands are available.",
                 recognitionStatus = "Listen to the source phrase...",
             )
         }
-        speak(phrase.prompt, "ru-RU") { startListening(uiState.selectedRecognitionLanguage) }
+        val promptLocale = Locale(phrase.promptLanguageCode.lowercase(Locale.US)).toLanguageTag()
+        speak(phrase.prompt, promptLocale) { startListening(uiState.currentAnswerRecognitionLanguage) }
     }
 
     private fun startListening(language: String) {
@@ -1119,7 +1304,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 }
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
                     updateState {
-                        copy(recognitionStatus = "The service does not support ${uiState.selectedRecognitionLanguage}. Choose another recognition language or install its speech pack in Android settings.")
+                        copy(recognitionStatus = "The service does not support ${uiState.currentAnswerRecognitionLanguage}. Choose another recognition language or install its speech pack in Android settings.")
                     }
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                     updateState { copy(recognitionStatus = "Speech service is busy. Retrying...") }
@@ -1292,6 +1477,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val navigationCommand = alternatives.firstNotNullOfOrNull {
             parsePhraseNavigationCommand(it, languageCode)
         }
+        if (navigationCommand != null) currentSessionQuestionId = null
         when (navigationCommand) {
             PhraseNavigationCommand.FirstPhrase -> {
                 updateState { copy(currentIndex = 0, reveal = null) }
@@ -1325,12 +1511,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun skip10_Questions() {
-        val phrase = uiState.activeQuestions.getOrNull(uiState.currentIndex)
-        if (phrase != null && phrase.questionId != null) {
-            currentSessionId?.let { sessionId ->
-                recordHistoryChange { practiceDatabase.recordSkippedQuestion(sessionId, phrase.questionId) }
-            }
-        }
+        currentSessionQuestionId = null
         val nextIndex = uiState.currentIndex + 10
         val isComplete = nextIndex >= uiState.activeQuestions.size
         updateState {
@@ -1347,19 +1528,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
             )
         }
         if (isComplete) {
-            finishHistorySession()
-            speakStudyLanguage("Practice complete.", ::stopPracticeService)
+            if (!finishPracticeRound()) speakStudyLanguage("Practice complete.", ::stopPracticeService)
         } else {
             speakStudyLanguage("Skipping question.") { beginPrompt() }
         }
     }
     private fun skipQuestion() {
-        val phrase = uiState.activeQuestions.getOrNull(uiState.currentIndex)
-        if (phrase != null && phrase.questionId != null) {
-            currentSessionId?.let { sessionId ->
-                recordHistoryChange { practiceDatabase.recordSkippedQuestion(sessionId, phrase.questionId) }
-            }
-        }
+        currentSessionQuestionId = null
         val nextIndex = uiState.currentIndex + 1
         val isComplete = nextIndex >= uiState.activeQuestions.size
         updateState {
@@ -1376,8 +1551,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             )
         }
         if (isComplete) {
-            finishHistorySession()
-            speakStudyLanguage("Practice complete.", ::stopPracticeService)
+            if (!finishPracticeRound()) speakStudyLanguage("Practice complete.", ::stopPracticeService)
         } else {
             speakStudyLanguage("Skipping question.") { beginPrompt() }
         }
@@ -1438,7 +1612,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             "You have answered ${rating.phraseCount} $questionWord. Your first-try rating is ${rating.percentage} percent."
         }
         updateState { copy(feedback = feedback, recognitionStatus = "") }
-        speakStudyLanguage(spokenReport) { startListening(uiState.selectedRecognitionLanguage) }
+        speakStudyLanguage(spokenReport) { startListening(uiState.currentAnswerRecognitionLanguage) }
     }
 
     private fun clearRating() {
@@ -1449,7 +1623,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 recognitionStatus = "",
             )
         }
-        speakStudyLanguage("Rating cleared.") { startListening(uiState.selectedRecognitionLanguage) }
+        speakStudyLanguage("Rating cleared.") { startListening(uiState.currentAnswerRecognitionLanguage) }
     }
 
     fun normalizeApostrophes(text: String): String =
@@ -1527,9 +1701,18 @@ class MainActivity : androidx.activity.ComponentActivity() {
         if (matchesPhrase(phrase, alternativesArray, recognizedError)) {
             phrase.questionId?.let { questionId ->
                 currentSessionId?.let { sessionId ->
-                    recordHistoryChange { practiceDatabase.recordCorrectAnswer(sessionId, questionId) }
+                    currentSessionQuestionId = recordHistoryChange {
+                        practiceDatabase.recordCorrectAnswer(
+                            sessionId,
+                            questionId,
+                            currentSessionQuestionId,
+                            uiState.errorIncrement,
+                        )
+                    }
+                    refreshPhraseQuestionFile(phrase)
                 }
             }
+            currentSessionQuestionId = null
             updateState {
                 copy(
                     feedback = "Correct.",
@@ -1549,9 +1732,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             recognitionStatus = "",
                         )
                     }
-                    finishHistorySession()
-                    speakStudyLanguage("Practice complete.", ::stopPracticeService)
+                    if (!finishPracticeRound()) speakStudyLanguage("Practice complete.", ::stopPracticeService)
                 } else {
+                    currentSessionQuestionId = null
                     updateState { copy(currentIndex = nextIndex, reveal = null) }
                     beginPrompt()
                 }
@@ -1559,7 +1742,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
         } else {
             phrase.questionId?.let { questionId ->
                 currentSessionId?.let { sessionId ->
-                    recordHistoryChange { practiceDatabase.recordWrongAnswer(sessionId, questionId) }
+                    currentSessionQuestionId = recordHistoryChange {
+                        practiceDatabase.recordWrongAnswer(sessionId, questionId, currentSessionQuestionId)
+                    }
                 }
             }
             val recognized = formatRecognizedAnswer(recognizedError.toString())
@@ -1571,9 +1756,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     firstTryRating = firstTryRating.recordAnswer(currentIndex, isCorrect = false),
                 )
             }
-            speak(recognized, uiState.selectedRecognitionLanguage) {
-                speak(phrase.translation, uiState.selectedRecognitionLanguage) {
-                    startListening(uiState.selectedRecognitionLanguage)
+            val answerLocale = uiState.currentAnswerRecognitionLanguage
+            speak(recognized, answerLocale) {
+                speak(phrase.translation, answerLocale) {
+                    startListening(uiState.currentAnswerRecognitionLanguage)
                 }
             }
         }
@@ -1593,7 +1779,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         } else {
             text
         }
-        speak(localizedText, uiState.selectedRecognitionLanguage, onFinished)
+        speak(localizedText, uiState.currentAnswerRecognitionLanguage, onFinished)
     }
 
     private fun listenAgain(delayMillis: Long = 250) {
@@ -1601,7 +1787,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         pendingRecognitionRestart = Runnable {
             pendingRecognitionRestart = null
             if (uiState.isActive && !isListening && !awaitingRecognitionResult) {
-                startListening(uiState.selectedRecognitionLanguage)
+                startListening(uiState.currentAnswerRecognitionLanguage)
             }
         }.also { mainHandler.postDelayed(it, delayMillis) }
     }
@@ -1798,13 +1984,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
         prompt: String,
         translation: String,
         cefr: String,
+        frequency: Int,
         isWord: Boolean,
     ): Boolean {
         return runCatching {
             if (questionId == null) {
-                practiceDatabase.addQuestion(prompt, translation, cefr, isWord, hierarchyId)
+                practiceDatabase.addQuestion(prompt, translation, cefr, isWord, hierarchyId, frequency)
             } else {
-                check(practiceDatabase.updateQuestion(questionId, prompt, translation, cefr, hierarchyId)) {
+                check(practiceDatabase.updateQuestion(questionId, prompt, translation, cefr, hierarchyId, frequency)) {
                     "Question $questionId no longer exists."
                 }
             }
@@ -1857,18 +2044,38 @@ class MainActivity : androidx.activity.ComponentActivity() {
             }
     }
 
-    private fun recordHistoryChange(action: () -> Unit) {
+    private fun refreshPhraseQuestionFile(phrase: Phrase) {
+        val hierarchyId = phrase.hierarchyId ?: return
+        val assetPath = phrase.assetPath
+        if (assetPath.isBlank()) return
+        runCatching { practiceDatabase.loadQuestionsForHierarchy(hierarchyId) }
+            .onSuccess { questions ->
+                updateState {
+                    copy(
+                        assetQuestions = assetQuestions +
+                            (assetPath to questions.map { it.copy(assetPath = assetPath) }),
+                    )
+                }
+            }
+            .onFailure { error ->
+                updateState { copy(dictionaryStatus = "Could not refresh question statistics: ${error.message}") }
+            }
+    }
+
+    private fun <T> recordHistoryChange(action: () -> T): T? {
         try {
-            action()
+            return action()
         } catch (error: SQLiteException) {
             updateState { copy(recognitionStatus = "History could not be saved: ${error.message}") }
+            return null
         }
     }
 
-    private fun finishHistorySession() {
-        val sessionId = currentSessionId ?: return
+    private fun finishHistorySession(): Long? {
+        val sessionId = currentSessionId ?: return null
         currentSessionId = null
         recordHistoryChange { practiceDatabase.finishSession(sessionId) }
+        return sessionId
     }
 
     private fun updateState(update: PracticeUiState.() -> PracticeUiState) {
@@ -1915,6 +2122,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private const val OFFLINE_RECOGNITION_KEY = "voicePractice.offlineRecognition"
         private const val SEGMENTED_RECOGNITION_KEY = "voicePractice.segmentedRecognition"
         private const val ANSWER_CHECK_DELAY_KEY = "voicePractice.answerCheckDelayHalfSeconds"
+        private const val ERROR_INCREMENT_KEY = "voicePractice.errorIncrement"
         private const val SELECTED_ASSET_PATHS_KEY = "voicePractice.selectedAssetPaths"
     }
 }
@@ -1934,8 +2142,10 @@ private fun VoicePracticeScreen(
     onOfflineRecognitionChange: (Boolean) -> Unit,
     onSegmentedRecognitionChange: (Boolean) -> Unit,
     onAnswerCheckDelayChange: (Int) -> Unit,
+    onErrorIncrementChange: (Int) -> Unit,
     onOpenHistory: () -> Unit,
-    onSaveDictionaryQuestion: (String, Long, Long?, String, String, String, Boolean) -> Boolean,
+    onSaveDictionaryQuestion: (String, Long, Long?, String, String, String, Int, Boolean) -> Boolean,
+    onToggleDictionaryDirection: (String) -> Unit,
     onShowHistoryDetails: (Long, Boolean) -> Unit,
 ) {
     var editorOpen by remember { mutableStateOf(false) }
@@ -2026,7 +2236,7 @@ private fun VoicePracticeScreen(
             }
             Text(
                 text = when {
-                    !state.isActive -> "RU  →  ${state.studyLanguageCode}"
+                    !state.isActive -> state.currentQuestionDirection.uppercase(Locale.US)
                     state.microphoneEnabled -> "MICROPHONE ON"
                     else -> "MICROPHONE OFF"
                 },
@@ -2193,6 +2403,26 @@ private fun VoicePracticeScreen(
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Error increment for a retry", color = Ink, fontSize = 13.sp)
+                        Text(state.errorIncrement.toString(), color = GreenDark, fontSize = 13.sp)
+                    }
+                    Slider(
+                        value = state.errorIncrement.toFloat(),
+                        onValueChange = { onErrorIncrementChange(it.roundToInt()) },
+                        valueRange = 0f..MAX_ERROR_INCREMENT.toFloat(),
+                        steps = MAX_ERROR_INCREMENT - 1,
+                    )
+                    Text(
+                        "A question answered after one or more errors adds this amount to its error count. A first-try answer decreases the count by one, to a minimum of zero.",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
                 }
             }
             Text(
@@ -2213,6 +2443,7 @@ private fun VoicePracticeScreen(
                 status = state.dictionaryStatus,
                 onHierarchyChanged = onHierarchyChanged,
                 onSaveQuestion = onSaveDictionaryQuestion,
+                onToggleDirection = onToggleDictionaryDirection,
                 state = state,
                 onChooseStudyVoice = onChooseStudyVoice,
                 onChooseStudyRecognitionLanguage = onChooseStudyRecognitionLanguage,
@@ -2337,7 +2568,7 @@ private fun VoicePracticeScreen(
                     ) {
                         Button(
                             onClick = onStartPractice,
-                            enabled = state.activeQuestions.isNotEmpty(),
+                            enabled = state.activeQuestions.isNotEmpty() || state.workOnMistakesAvailable,
                             modifier = Modifier.weight(1f).height(50.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (state.isActive) GreenDark else Green,
@@ -2345,7 +2576,11 @@ private fun VoicePracticeScreen(
                             shape = RoundedCornerShape(12.dp),
                         ) {
                             Text(
-                                if (state.isActive) "Reset" else "Start",
+                                when {
+                                    state.isActive -> "Reset"
+                                    state.workOnMistakesAvailable -> "Work on mistakes"
+                                    else -> "Start"
+                                },
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -2653,6 +2888,9 @@ private fun HierarchyTreePicker(
     onNodesChanged: (List<HierarchyNode>) -> Unit,
     onOpenFile: (HierarchyNode) -> Unit,
     onOpenLanguageFolder: (HierarchyNode) -> Unit,
+    directionReversedByAssetPath: Map<String, Boolean>,
+    primaryLanguageCode: String,
+    onToggleDirection: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         nodes.forEach { node ->
@@ -2663,6 +2901,9 @@ private fun HierarchyTreePicker(
                 onChange = onNodesChanged,
                 onOpenFile = onOpenFile,
                 onOpenLanguageFolder = onOpenLanguageFolder,
+                directionReversedByAssetPath = directionReversedByAssetPath,
+                primaryLanguageCode = primaryLanguageCode,
+                onToggleDirection = onToggleDirection,
             )
         }
     }
@@ -2676,6 +2917,9 @@ private fun HierarchyNodeRow(
     onChange: (List<HierarchyNode>) -> Unit,
     onOpenFile: (HierarchyNode) -> Unit,
     onOpenLanguageFolder: (HierarchyNode) -> Unit,
+    directionReversedByAssetPath: Map<String, Boolean>,
+    primaryLanguageCode: String,
+    onToggleDirection: (String) -> Unit,
 ) {
     Column {
         Row(
@@ -2695,6 +2939,17 @@ private fun HierarchyNodeRow(
                 enabled = allAssetFiles(listOf(node))
                     .mapNotNull { dictionaryLanguageCode(it.assetPath) }.distinct().size <= 1,
             )
+            if (node.isFile) dictionaryLanguageCode(node.assetPath)?.let { studyLanguageCode ->
+                val reversed = directionReversedByAssetPath[node.assetPath] == true
+                val fromLanguage = if (reversed) studyLanguageCode else primaryLanguageCode
+                val toLanguage = if (reversed) primaryLanguageCode else studyLanguageCode
+                TextButton(
+                    onClick = { onToggleDirection(node.assetPath) },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                ) {
+                    Text("$fromLanguage → $toLanguage", color = GreenDark, fontSize = 10.sp, maxLines = 1)
+                }
+            }
             Text(
                 node.name,
                 color = if (node.isFile) GreenDark else Ink,
@@ -2708,7 +2963,17 @@ private fun HierarchyNodeRow(
         }
         if (node.children.isNotEmpty()) {
             node.children.forEach { child ->
-                HierarchyNodeRow(child, depth + 1, rootNodes, onChange, onOpenFile, onOpenLanguageFolder)
+                HierarchyNodeRow(
+                    child,
+                    depth + 1,
+                    rootNodes,
+                    onChange,
+                    onOpenFile,
+                    onOpenLanguageFolder,
+                    directionReversedByAssetPath,
+                    primaryLanguageCode,
+                    onToggleDirection,
+                )
             }
         }
     }
@@ -2720,7 +2985,8 @@ private fun AssetDictionaryScreen(
     assetQuestions: Map<String, List<Phrase>>,
     status: String,
     onHierarchyChanged: (List<HierarchyNode>) -> Unit,
-    onSaveQuestion: (String, Long, Long?, String, String, String, Boolean) -> Boolean,
+    onSaveQuestion: (String, Long, Long?, String, String, String, Int, Boolean) -> Boolean,
+    onToggleDirection: (String) -> Unit,
     state: PracticeUiState,
     onChooseStudyVoice: (String, String) -> Unit,
     onChooseStudyRecognitionLanguage: (String, String) -> Unit,
@@ -2749,6 +3015,9 @@ private fun AssetDictionaryScreen(
             onNodesChanged = onHierarchyChanged,
             onOpenFile = { openedFile = it },
             onOpenLanguageFolder = { openedLanguageFolder = it },
+            directionReversedByAssetPath = state.directionReversedByAssetPath,
+            primaryLanguageCode = PRIMARY_LANGUAGE_CODE,
+            onToggleDirection = onToggleDirection,
         )
     }
     openedLanguageFolder?.let { folder ->
@@ -2842,7 +3111,11 @@ private fun AssetDictionaryScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(question.cefr, color = GreenDark, fontSize = 12.sp)
+                                    Text(
+                                        "Frequency ${question.frequency} · Errors ${question.errorCount} · ${question.cefr}",
+                                        color = GreenDark,
+                                        fontSize = 12.sp,
+                                    )
                                     TextButton(onClick = {
                                         questionBeingEdited = question
                                         questionEditorOpen = true
@@ -2859,7 +3132,7 @@ private fun AssetDictionaryScreen(
                 question = questionBeingEdited,
                 isWord = isWordDictionaryAsset(file.name),
                 onDismiss = { questionEditorOpen = false },
-                onSave = { prompt, translation, cefr ->
+                onSave = { prompt, translation, cefr, frequency ->
                     val hierarchyId = file.id
                     if (hierarchyId == null) return@DictionaryQuestionDialog false
                     val saved = onSaveQuestion(
@@ -2869,6 +3142,7 @@ private fun AssetDictionaryScreen(
                         prompt,
                         translation,
                         cefr,
+                        frequency,
                         isWordDictionaryAsset(file.name),
                     )
                     if (saved) questionEditorOpen = false
@@ -2884,11 +3158,15 @@ private fun DictionaryQuestionDialog(
     question: Phrase?,
     isWord: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String, String) -> Boolean,
+    onSave: (String, String, String, Int) -> Boolean,
 ) {
     var prompt by remember(question?.questionId, isWord) { mutableStateOf(question?.prompt.orEmpty()) }
     var translation by remember(question?.questionId, isWord) { mutableStateOf(question?.translation.orEmpty()) }
     var cefr by remember(question?.questionId, isWord) { mutableStateOf(question?.cefr ?: "A1") }
+    var frequency by remember(question?.questionId, isWord) {
+        mutableStateOf(question?.frequency?.toString() ?: "0")
+    }
+    var frequencyError by remember(question?.questionId, isWord) { mutableStateOf<String?>(null) }
     var cefrManuallySelected by remember(question?.questionId, isWord) { mutableStateOf(question != null) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2902,6 +3180,18 @@ private fun DictionaryQuestionDialog(
                     singleLine = true,
                 )
                 OutlinedTextField(
+                    value = frequency,
+                    onValueChange = {
+                        frequency = it
+                        frequencyError = null
+                    },
+                    label = { Text("Frequency") },
+                    supportingText = {
+                        frequencyError?.let { Text(it, color = Coral) }
+                    },
+                    singleLine = true,
+                )
+                OutlinedTextField(
                     value = translation,
                     onValueChange = {
                         translation = it
@@ -2909,7 +3199,7 @@ private fun DictionaryQuestionDialog(
                             cefr = CefrEstimator.estimate(it)
                         }
                     },
-                    label = { Text("English translation") },
+                    label = { Text("Translation") },
                     singleLine = true,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2928,7 +3218,14 @@ private fun DictionaryQuestionDialog(
         confirmButton = {
             TextButton(
                 enabled = prompt.isNotBlank() && translation.isNotBlank(),
-                onClick = { onSave(prompt, translation, cefr) },
+                onClick = {
+                    val parsedFrequency = frequency.toIntOrNull()
+                    if (parsedFrequency == null || parsedFrequency < 0) {
+                        frequencyError = "Enter a non-negative integer."
+                    } else {
+                        onSave(prompt, translation, cefr, parsedFrequency)
+                    }
+                },
             ) {
                 Text(if (question == null) "Add" else "Save")
             }

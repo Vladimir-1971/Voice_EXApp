@@ -68,7 +68,9 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                 CEFR TEXT NOT NULL CHECK (CEFR IN ('A1', 'A2', 'B1', 'B2', 'C1', 'C2')),
                 IS_WORD BOOLEAN NOT NULL DEFAULT 0 CHECK (IS_WORD IN (0, 1)),
                 HIERARHY_ID INTEGER REFERENCES HIERARHY(ID),
-                ACTIVE INTEGER NOT NULL DEFAULT 1
+                ACTIVE INTEGER NOT NULL DEFAULT 1,
+                FREQUENCY INTEGER NOT NULL DEFAULT 0,
+                ERROR_COUNT INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -87,11 +89,7 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                 ID INTEGER PRIMARY KEY AUTOINCREMENT,
                 SESSION_ID INTEGER NOT NULL REFERENCES SESSIONS(ID) ON DELETE CASCADE,
                 QUESTION_ID INTEGER NOT NULL REFERENCES QUESTIONS(ID),
-                TIPS_COUNT INTEGER NOT NULL DEFAULT 0,
-                ANSWERED_CORRECTLY INTEGER NOT NULL DEFAULT 0,
-                FIRST_TRY INTEGER NOT NULL DEFAULT 0,
-                SKIPPED INTEGER NOT NULL DEFAULT 0,
-                UNIQUE (SESSION_ID, QUESTION_ID)
+                TIPS_COUNT INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -138,18 +136,21 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                 db.execSQL("ALTER TABLE QUESTIONS ADD COLUMN HIERARHY_ID INTEGER REFERENCES HIERARHY(ID)")
             }
         }
+        if (oldVersion < 6) {
+            migrateFrequencyAndSessionQuestions(db)
+        }
     }
 
     fun loadActiveQuestions(isWord: Boolean = false): List<Phrase> {
         val questions = mutableListOf<Phrase>()
         readableDatabase.query(
             "QUESTIONS",
-            arrayOf("ID", "QTEXT", "TRANSLATION", "ACCEPTED_TRANSLATIONS", "CEFR", "IS_WORD"),
+            arrayOf("ID", "QTEXT", "TRANSLATION", "ACCEPTED_TRANSLATIONS", "CEFR", "IS_WORD", "FREQUENCY", "ERROR_COUNT", "HIERARHY_ID"),
             "ACTIVE = 1 AND IS_WORD = ?",
             arrayOf(if (isWord) "1" else "0"),
             null,
             null,
-            "ID",
+            "ERROR_COUNT DESC, FREQUENCY DESC, ID ASC",
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 questions += Phrase(
@@ -159,6 +160,9 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                     questionId = cursor.getLong(0),
                     cefr = cursor.getString(4),
                     isWord = cursor.getInt(5) != 0,
+                    frequency = cursor.getInt(6),
+                    errorCount = cursor.getInt(7),
+                    hierarchyId = cursor.getLong(8).takeUnless { cursor.isNull(8) },
                 )
             }
         }
@@ -182,6 +186,7 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                     put("CEFR", cefr)
                     put("IS_WORD", if (phrase.isWord) 1 else 0)
                     put("ACTIVE", 1)
+                    put("FREQUENCY", phrase.frequency)
                 }
                 val question = if (existing == null) {
                     val id = db.insertOrThrow("QUESTIONS", null, values)
@@ -199,10 +204,18 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         return result
     }
 
-    fun addQuestion(prompt: String, translation: String, cefr: String, isWord: Boolean, hierarchyId: Long? = null): Long {
+    fun addQuestion(
+        prompt: String,
+        translation: String,
+        cefr: String,
+        isWord: Boolean,
+        hierarchyId: Long? = null,
+        frequency: Int = 0,
+    ): Long {
         require(prompt.isNotBlank()) { "Question text cannot be empty." }
         require(translation.isNotBlank()) { "Translation cannot be empty." }
         require(cefr in CefrEstimator.levels) { "Invalid CEFR level." }
+        require(frequency >= 0) { "Frequency cannot be negative." }
         val values = ContentValues().apply {
             put("QTEXT", prompt.trim())
             put("TRANSLATION", translation.trim())
@@ -211,14 +224,23 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
             put("IS_WORD", if (isWord) 1 else 0)
             put("HIERARHY_ID", hierarchyId)
             put("ACTIVE", 1)
+            put("FREQUENCY", frequency)
         }
         return writableDatabase.insertOrThrow("QUESTIONS", null, values)
     }
 
-    fun updateQuestion(questionId: Long, prompt: String, translation: String, cefr: String, hierarchyId: Long? = null): Boolean {
+    fun updateQuestion(
+        questionId: Long,
+        prompt: String,
+        translation: String,
+        cefr: String,
+        hierarchyId: Long? = null,
+        frequency: Int = 0,
+    ): Boolean {
         require(prompt.isNotBlank()) { "Question text cannot be empty." }
         require(translation.isNotBlank()) { "Translation cannot be empty." }
         require(cefr in CefrEstimator.levels) { "Invalid CEFR level." }
+        require(frequency >= 0) { "Frequency cannot be negative." }
         val db = writableDatabase
         val acceptedTranslations = db.query(
             "QUESTIONS",
@@ -244,6 +266,7 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
             put("ACCEPTED_TRANSLATIONS", encodeTranslations(acceptedTranslations))
             put("CEFR", cefr)
             put("HIERARHY_ID", hierarchyId)
+            put("FREQUENCY", frequency)
         }
         return db.update("QUESTIONS", values, "ID = ?", arrayOf(questionId.toString())) == 1
     }
@@ -325,12 +348,12 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         val questions = mutableListOf<Phrase>()
         readableDatabase.query(
             "QUESTIONS",
-            arrayOf("ID", "QTEXT", "TRANSLATION", "ACCEPTED_TRANSLATIONS", "CEFR", "IS_WORD"),
+            arrayOf("ID", "QTEXT", "TRANSLATION", "ACCEPTED_TRANSLATIONS", "CEFR", "IS_WORD", "FREQUENCY", "ERROR_COUNT"),
             "ACTIVE = 1 AND HIERARHY_ID = ?",
             arrayOf(hierarchyId.toString()),
             null,
             null,
-            "ID",
+            "ERROR_COUNT DESC, FREQUENCY DESC, ID ASC",
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 questions += Phrase(
@@ -340,6 +363,9 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                     questionId = cursor.getLong(0),
                     cefr = cursor.getString(4),
                     isWord = cursor.getInt(5) != 0,
+                    frequency = cursor.getInt(6),
+                    errorCount = cursor.getInt(7),
+                    hierarchyId = hierarchyId,
                 )
             }
         }
@@ -373,6 +399,7 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                     put("IS_WORD", if (phrase.isWord) 1 else 0)
                     put("HIERARHY_ID", hierarchyId)
                     put("ACTIVE", 1)
+                    put("FREQUENCY", phrase.frequency)
                 }
                 val questionId = if (existing == null) {
                     db.insertOrThrow("QUESTIONS", null, values)
@@ -380,13 +407,13 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                     db.update("QUESTIONS", values, "ID = ?", arrayOf(existing.toString()))
                     existing
                 }
-                result += phrase.copy(questionId = questionId)
+                result += phrase.copy(questionId = questionId, hierarchyId = hierarchyId)
             }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        return result
+        return loadQuestionsForHierarchy(hierarchyId)
     }
 
     fun startSession(startedAt: Long = System.currentTimeMillis()): Long {
@@ -404,46 +431,95 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         writableDatabase.update("SESSIONS", values, "ENDED_AT IS NULL", null)
     }
 
-    fun recordWrongAnswer(sessionId: Long, questionId: Long) {
-        writableDatabase.execSQL(
-            """
-            INSERT INTO SESSION_QUESTIONS (SESSION_ID, QUESTION_ID, TIPS_COUNT)
-            VALUES (?, ?, 1)
-            ON CONFLICT(SESSION_ID, QUESTION_ID) DO UPDATE SET
-                TIPS_COUNT = TIPS_COUNT + 1,
-                SKIPPED = 0
-            WHERE ANSWERED_CORRECTLY = 0
-            """.trimIndent(),
-            arrayOf(sessionId, questionId),
-        )
+    fun recordWrongAnswer(sessionId: Long, questionId: Long, sessionQuestionId: Long?): Long {
+        val db = writableDatabase
+        if (sessionQuestionId != null) {
+            db.execSQL(
+                "UPDATE SESSION_QUESTIONS SET TIPS_COUNT = TIPS_COUNT + 1 WHERE ID = ? AND SESSION_ID = ?",
+                arrayOf(sessionQuestionId, sessionId),
+            )
+            return sessionQuestionId
+        }
+        val values = ContentValues().apply {
+            put("SESSION_ID", sessionId)
+            put("QUESTION_ID", questionId)
+            put("TIPS_COUNT", 1)
+        }
+        return db.insertOrThrow("SESSION_QUESTIONS", null, values)
     }
 
-    fun recordCorrectAnswer(sessionId: Long, questionId: Long) {
-        writableDatabase.execSQL(
-            """
-            INSERT INTO SESSION_QUESTIONS (
-                SESSION_ID, QUESTION_ID, ANSWERED_CORRECTLY, FIRST_TRY
-            ) VALUES (?, ?, 1, 1)
-            ON CONFLICT(SESSION_ID, QUESTION_ID) DO UPDATE SET
-                ANSWERED_CORRECTLY = 1,
-                FIRST_TRY = CASE WHEN TIPS_COUNT = 0 THEN 1 ELSE 0 END,
-                SKIPPED = 0
-            WHERE ANSWERED_CORRECTLY = 0
-            """.trimIndent(),
-            arrayOf(sessionId, questionId),
+    fun recordCorrectAnswer(
+        sessionId: Long,
+        questionId: Long,
+        sessionQuestionId: Long?,
+        errorIncrement: Int,
+    ): Long {
+        require(errorIncrement in 0..10) { "Error increment must be between 0 and 10." }
+        val db = writableDatabase
+        val rowId = sessionQuestionId ?: db.insertOrThrow(
+            "SESSION_QUESTIONS",
+            null,
+            ContentValues().apply {
+                put("SESSION_ID", sessionId)
+                put("QUESTION_ID", questionId)
+                put("TIPS_COUNT", 0)
+            },
         )
+        val tipsCount = db.query(
+            "SESSION_QUESTIONS",
+            arrayOf("TIPS_COUNT"),
+            "ID = ? AND SESSION_ID = ?",
+            arrayOf(rowId.toString(), sessionId.toString()),
+            null,
+            null,
+            null,
+        ).use { cursor ->
+            check(cursor.moveToFirst()) { "Session question $rowId no longer exists." }
+            cursor.getInt(0)
+        }
+        val errorAdjustment = if (tipsCount == 0) -1 else errorIncrement
+        db.execSQL(
+            "UPDATE QUESTIONS SET ERROR_COUNT = MAX(0, ERROR_COUNT + ?) WHERE ID = ?",
+            arrayOf<Any>(errorAdjustment, questionId),
+        )
+        return rowId
     }
 
-    fun recordSkippedQuestion(sessionId: Long, questionId: Long) {
-        writableDatabase.execSQL(
+    fun loadWorkOnMistakes(sessionId: Long): List<Phrase> {
+        val questions = mutableListOf<Phrase>()
+        readableDatabase.rawQuery(
             """
-            INSERT INTO SESSION_QUESTIONS (SESSION_ID, QUESTION_ID, SKIPPED)
-            VALUES (?, ?, 1)
-            ON CONFLICT(SESSION_ID, QUESTION_ID) DO UPDATE SET SKIPPED = 1
-            WHERE ANSWERED_CORRECTLY = 0
+            SELECT Q.ID, Q.QTEXT, Q.TRANSLATION, Q.ACCEPTED_TRANSLATIONS, Q.CEFR,
+                   Q.IS_WORD, Q.FREQUENCY, Q.ERROR_COUNT, Q.HIERARHY_ID, SQ.TIPS_COUNT
+            FROM SESSION_QUESTIONS SQ
+            JOIN QUESTIONS Q ON Q.ID = SQ.QUESTION_ID
+            CROSS JOIN (
+                SELECT 1 AS dummy
+                UNION ALL SELECT 2
+                UNION ALL SELECT 3
+                UNION ALL SELECT 4
+                UNION ALL SELECT 5
+            )
+            WHERE SQ.SESSION_ID = ? AND SQ.TIPS_COUNT > 0
+            ORDER BY dummy, QUESTION_ID
             """.trimIndent(),
-            arrayOf(sessionId, questionId),
-        )
+            arrayOf(sessionId.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                questions += Phrase(
+                    prompt = cursor.getString(1),
+                    translation = cursor.getString(2),
+                    acceptedTranslations = decodeTranslations(cursor.getString(3)),
+                    questionId = cursor.getLong(0),
+                    cefr = cursor.getString(4),
+                    isWord = cursor.getInt(5) != 0,
+                    frequency = cursor.getInt(6),
+                    errorCount = cursor.getInt(7),
+                    hierarchyId = cursor.getLong(8).takeUnless { cursor.isNull(8) },
+                )
+            }
+        }
+        return questions
     }
 
     fun loadHistory(): List<PracticeSessionHistory> {
@@ -455,9 +531,9 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                 S.STARTED_AT,
                 S.ENDED_AT,
                 MAX(0, (S.ENDED_AT - S.STARTED_AT) / 1000),
-                SUM(CASE WHEN SQ.ANSWERED_CORRECTLY = 1 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN SQ.ANSWERED_CORRECTLY = 1 AND SQ.FIRST_TRY = 1 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN SQ.ANSWERED_CORRECTLY = 1 AND SQ.FIRST_TRY = 0 THEN 1 ELSE 0 END)
+                COUNT(SQ.ID),
+                SUM(CASE WHEN SQ.TIPS_COUNT = 0 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN SQ.TIPS_COUNT > 0 THEN 1 ELSE 0 END)
             FROM SESSIONS S
             LEFT JOIN SESSION_QUESTIONS SQ ON SQ.SESSION_ID = S.ID
             WHERE S.ENDED_AT IS NOT NULL
@@ -489,8 +565,7 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
             FROM SESSION_QUESTIONS SQ
             JOIN QUESTIONS Q ON Q.ID = SQ.QUESTION_ID
             WHERE SQ.SESSION_ID = ?
-                AND SQ.ANSWERED_CORRECTLY = 1
-                AND SQ.FIRST_TRY = ?
+                AND (CASE WHEN SQ.TIPS_COUNT = 0 THEN 1 ELSE 0 END) = ?
             ORDER BY Q.ID
             """.trimIndent(),
             arrayOf(sessionId.toString(), if (firstTry) "1" else "0"),
@@ -534,6 +609,59 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     private data class ExistingQuestion(val questionId: Long, val cefr: String)
+
+    private fun migrateFrequencyAndSessionQuestions(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE QUESTIONS_NEW (
+                ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                QTEXT TEXT NOT NULL,
+                TRANSLATION TEXT NOT NULL,
+                ACCEPTED_TRANSLATIONS TEXT NOT NULL,
+                CEFR TEXT NOT NULL CHECK (CEFR IN ('A1', 'A2', 'B1', 'B2', 'C1', 'C2')),
+                IS_WORD BOOLEAN NOT NULL DEFAULT 0 CHECK (IS_WORD IN (0, 1)),
+                HIERARHY_ID INTEGER REFERENCES HIERARHY(ID),
+                ACTIVE INTEGER NOT NULL DEFAULT 1,
+                FREQUENCY INTEGER NOT NULL DEFAULT 0,
+                ERROR_COUNT INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            INSERT INTO QUESTIONS_NEW (
+                ID, QTEXT, TRANSLATION, ACCEPTED_TRANSLATIONS, CEFR, IS_WORD, HIERARHY_ID, ACTIVE
+            )
+            SELECT ID, QTEXT, TRANSLATION, ACCEPTED_TRANSLATIONS, CEFR, IS_WORD, HIERARHY_ID, ACTIVE
+            FROM QUESTIONS
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE SESSION_QUESTIONS_NEW (
+                ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                SESSION_ID INTEGER NOT NULL REFERENCES SESSIONS(ID) ON DELETE CASCADE,
+                QUESTION_ID INTEGER NOT NULL REFERENCES QUESTIONS_NEW(ID),
+                TIPS_COUNT INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            INSERT INTO SESSION_QUESTIONS_NEW (ID, SESSION_ID, QUESTION_ID, TIPS_COUNT)
+            SELECT ID, SESSION_ID, QUESTION_ID, TIPS_COUNT
+            FROM SESSION_QUESTIONS
+            WHERE SKIPPED = 0 OR TIPS_COUNT > 0
+            """.trimIndent(),
+        )
+        db.execSQL("DROP TABLE SESSION_QUESTIONS")
+        db.execSQL("DROP TABLE QUESTIONS")
+        db.execSQL("ALTER TABLE QUESTIONS_NEW RENAME TO QUESTIONS")
+        db.execSQL("ALTER TABLE SESSION_QUESTIONS_NEW RENAME TO SESSION_QUESTIONS")
+        db.execSQL("CREATE INDEX INDEX_SESSION_QUESTIONS_SESSION ON SESSION_QUESTIONS(SESSION_ID)")
+        db.execSQL("CREATE INDEX INDEX_QUESTIONS_ACTIVE ON QUESTIONS(ACTIVE, ID)")
+        db.execSQL("CREATE INDEX INDEX_QUESTIONS_TEXT ON QUESTIONS(QTEXT)")
+    }
 
     private fun migrateWordColumn(db: SQLiteDatabase) {
         db.execSQL(
@@ -590,6 +718,6 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DATABASE_NAME = "voice_practice.db"
-        private const val DATABASE_VERSION = 5
+        private const val DATABASE_VERSION = 6
     }
 }
