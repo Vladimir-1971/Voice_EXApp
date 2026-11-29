@@ -49,11 +49,11 @@ fun questionsFromSelectedAssets(
     .filter { it.key in selectedAssetPaths }
     .flatMap { it.value }
 
-fun isWordDictionaryAsset(assetPath: String): Boolean =
-    assetPath.substringAfterLast('/')
-        .substringBeforeLast('.')
-        .substringAfterLast('_')
-        .startsWith("word", ignoreCase = true)
+fun isWordDictionaryAsset(assetPath: String): Boolean {
+    val fileName = assetPath.substringAfterLast('/').substringBeforeLast('.')
+    val existingWordName = fileName.substringAfterLast('_').startsWith("word", ignoreCase = true)
+    return existingWordName || fileName.equals("words_50K", ignoreCase = true)
+}
 
 fun parseAssetQuestions(assetPath: String, content: String): List<Phrase> =
     if (isWordDictionaryAsset(assetPath)) {
@@ -127,11 +127,32 @@ object WordParser {
         content.removePrefix("\uFEFF").lines().mapIndexedNotNull { index, line ->
             if (line.isBlank()) return@mapIndexedNotNull null
             val delimiter = if ('\t' in line) '\t' else '|'
-            val rawFields = line.split(delimiter).map(String::trim)
+            val normalizedLine = line.trim()
+                .removePrefix("\"")
+                .removeSuffix("\"")
+                .trim()
+            val rawFields = normalizedLine.split(delimiter).map(String::trim)
+            val largeFrequencyFields = rawFields.first().toLongOrNull() != null &&
+                rawFields.size != 4
             val hasFrequency = rawFields.size == 4 && rawFields.first().toIntOrNull() != null
-            val frequency = if (hasFrequency) rawFields.first().toInt() else 0
+            val frequency = if (largeFrequencyFields) {
+                (rawFields.first().toLong().coerceAtLeast(0L) / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            } else if (hasFrequency) rawFields.first().toInt() else 0
             require(frequency >= 0) { "Frequency on line ${index + 1} cannot be negative" }
-            val fields = if (hasFrequency) rawFields.drop(1) else rawFields
+            val fields = if (largeFrequencyFields || hasFrequency) rawFields.drop(1) else rawFields
+            if (largeFrequencyFields) {
+                val meaningfulFields = fields.filter(String::isNotEmpty)
+                if (meaningfulFields.size < 2) {
+                    throw IllegalArgumentException("Line ${index + 1} must contain a Russian word and translation")
+                }
+                return@mapIndexedNotNull Phrase(
+                    prompt = meaningfulFields[0],
+                    translation = meaningfulFields[1],
+                    cefr = CefrEstimator.estimate(fields[1]),
+                    isWord = true,
+                    frequency = frequency,
+                )
+            }
             if (fields.size != 3 || fields.any(String::isEmpty)) {
                 throw IllegalArgumentException("Line ${index + 1} must contain a Russian word, translation, and CEFR level")
             }

@@ -12,8 +12,8 @@ android {
         applicationId = "com.voiceex.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 133
-        versionName = "2.2.106"
+        versionCode = 134
+        versionName = "2.2.107"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

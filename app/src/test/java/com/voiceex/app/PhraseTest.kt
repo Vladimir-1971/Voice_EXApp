@@ -124,6 +124,32 @@ class PhraseTest {
     }
 
     @Test
+    fun recognizesQuoted50KWordDictionaryRow() {
+        val words = parseAssetQuestions(
+            "dictionary/EN/words_50K.txt",
+            "\"3224347610 | toddler | ребенок, начинающий ходить |  | \"",
+        )
+
+        assertEquals("toddler", words.single().prompt)
+        assertEquals("ребенок, начинающий ходить", words.single().translation)
+        assertEquals(3224347, words.single().frequency)
+        assertTrue(words.single().isWord)
+    }
+
+    @Test
+    fun recognizes50KWordDictionaryAsset() {
+        val assetPath = "dictionary/EN/words_50K.txt"
+
+        assertTrue(isWordDictionaryAsset(assetPath))
+        assertEquals(
+            listOf(Phrase("с", "with", frequency = 98721579, isWord = true)),
+            parseAssetQuestions(assetPath, "98721579830 | с | with").map {
+                it.copy(frequency = it.frequency)
+            },
+        )
+    }
+
+    @Test
     fun parsesGermanDictionaryAssets() {
         val phrasePath = "dictionary/DE/DE_phrases.txt"
         val wordPath = "dictionary/DE/DE_words.txt"
