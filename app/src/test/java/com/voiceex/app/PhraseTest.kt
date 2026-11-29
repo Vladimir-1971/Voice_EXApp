@@ -124,6 +124,19 @@ class PhraseTest {
     }
 
     @Test
+    fun recognizesQuoted50KWordDictionaryRow() {
+        val words = parseAssetQuestions(
+            "dictionary/EN/words_50K.txt",
+            "\"3224347610 | toddler | ребенок, начинающий ходить |  | \"",
+        )
+
+        assertEquals("toddler", words.single().prompt)
+        assertEquals("ребенок, начинающий ходить", words.single().translation)
+        assertEquals(3224347, words.single().frequency)
+        assertTrue(words.single().isWord)
+    }
+
+    @Test
     fun recognizes50KWordDictionaryAsset() {
         val assetPath = "dictionary/EN/words_50K.txt"
 

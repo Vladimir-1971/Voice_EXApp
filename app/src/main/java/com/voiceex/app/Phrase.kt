@@ -127,8 +127,13 @@ object WordParser {
         content.removePrefix("\uFEFF").lines().mapIndexedNotNull { index, line ->
             if (line.isBlank()) return@mapIndexedNotNull null
             val delimiter = if ('\t' in line) '\t' else '|'
-            val rawFields = line.split(delimiter).map(String::trim)
-            val largeFrequencyFields = rawFields.size == 3 && rawFields.first().toLongOrNull() != null
+            val normalizedLine = line.trim()
+                .removePrefix("\"")
+                .removeSuffix("\"")
+                .trim()
+            val rawFields = normalizedLine.split(delimiter).map(String::trim)
+            val largeFrequencyFields = rawFields.first().toLongOrNull() != null &&
+                rawFields.size != 4
             val hasFrequency = rawFields.size == 4 && rawFields.first().toIntOrNull() != null
             val frequency = if (largeFrequencyFields) {
                 (rawFields.first().toLong().coerceAtLeast(0L) / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -136,12 +141,13 @@ object WordParser {
             require(frequency >= 0) { "Frequency on line ${index + 1} cannot be negative" }
             val fields = if (largeFrequencyFields || hasFrequency) rawFields.drop(1) else rawFields
             if (largeFrequencyFields) {
-                if (fields.size != 2 || fields.any(String::isEmpty)) {
+                val meaningfulFields = fields.filter(String::isNotEmpty)
+                if (meaningfulFields.size < 2) {
                     throw IllegalArgumentException("Line ${index + 1} must contain a Russian word and translation")
                 }
                 return@mapIndexedNotNull Phrase(
-                    prompt = fields[0],
-                    translation = fields[1],
+                    prompt = meaningfulFields[0],
+                    translation = meaningfulFields[1],
                     cefr = CefrEstimator.estimate(fields[1]),
                     isWord = true,
                     frequency = frequency,
