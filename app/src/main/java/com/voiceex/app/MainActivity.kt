@@ -94,13 +94,16 @@ private val Coral = Color(0xFFC85C47)
 private val Line = Color(0xFFDCE3DC)
 private const val DEFAULT_RECOGNITION_LANGUAGE = "en-US"
 private const val DEFAULT_PRIMARY_RECOGNITION_LANGUAGE = "ru-RU"
-private const val RECOGNITION_POSSIBLY_COMPLETE_SILENCE_MILLIS = 2_000
-private const val RECOGNITION_COMPLETE_SILENCE_MILLIS = 3_000
+private const val RECOGNITION_POSSIBLY_COMPLETE_SILENCE_MILLIS = 3_000
+private const val RECOGNITION_COMPLETE_SILENCE_MILLIS = 5_000
 private const val MAX_ANSWER_CHECK_DELAY_HALF_SECONDS = 10
 private const val ANSWER_CHECK_DELAY_STEP_MILLIS = 500L
 private const val DEFAULT_ANSWER_CHECK_DELAY_HALF_SECONDS = 0
 private const val DEFAULT_ERROR_INCREMENT = 5
 private const val MAX_ERROR_INCREMENT = 10
+private const val DEFAULT_MISTAKE_REPETITIONS = 5
+private const val DEFAULT_MISTAKE_QUESTION_THRESHOLD = 5
+private const val MAX_MISTAKE_QUESTION_THRESHOLD = 100
 private const val PRIMARY_LANGUAGE_CODE = "RU"
 private val COMMON_ENGLISH_RECOGNITION_LANGUAGES = listOf(
     "en-US",
@@ -161,6 +164,8 @@ private data class PracticeUiState(
     val voiceStatus: String = "Loading voices...",
     val answerCheckDelayHalfSeconds: Int = DEFAULT_ANSWER_CHECK_DELAY_HALF_SECONDS,
     val errorIncrement: Int = DEFAULT_ERROR_INCREMENT,
+    val workOnMistakeRepetitions: Int = 5,
+    val workOnMistakeThreshold: Int = DEFAULT_MISTAKE_QUESTION_THRESHOLD,
     val directionReversedByAssetPath: Map<String, Boolean> = emptyMap(),
     val practiceQuestionOverride: List<Phrase>? = null,
     val workOnMistakesAvailable: Boolean = false,
@@ -259,6 +264,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
             .apply()
         loadSavedAnswerCheckDelay()
         loadSavedErrorIncrement()
+        loadSavedMistakeRepetitions()
+        loadSavedMistakeThreshold()
         loadSavedRecognitionLanguage()
         loadSavedOfflineRecognition()
         loadSavedSegmentedRecognition()
@@ -295,7 +302,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         onOfflineRecognitionChange = ::saveOfflineRecognition,
                         onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                         onAnswerCheckDelayChange = ::saveAnswerCheckDelay,
-                        onErrorIncrementChange = ::saveErrorIncrement,
+                        onMistakeRepetitionsChange = ::saveMistakeRepetitions,
+                        onMistakeThresholdChange = ::saveMistakeThreshold,
                         onOpenHistory = ::loadHistory,
                         onSaveDictionaryQuestion = ::saveDictionaryQuestion,
                         onToggleDictionaryDirection = ::toggleDictionaryDirection,
@@ -531,6 +539,35 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val bounded = value.coerceIn(0, MAX_ERROR_INCREMENT)
         getPreferences(MODE_PRIVATE).edit().putInt(ERROR_INCREMENT_KEY, bounded).apply()
         updateState { copy(errorIncrement = bounded) }
+    }
+
+    private fun loadSavedMistakeRepetitions() {
+        val preferences = getPreferences(MODE_PRIVATE)
+        val saved = preferences.getInt(
+            WORK_ON_MISTAKES_REPETITIONS_KEY,
+            preferences.getInt(ERROR_INCREMENT_KEY, DEFAULT_MISTAKE_REPETITIONS),
+        )
+            .coerceIn(0, MAX_ERROR_INCREMENT)
+        uiState = uiState.copy(workOnMistakeRepetitions = saved)
+    }
+
+    private fun saveMistakeRepetitions(value: Int) {
+        val bounded = value.coerceIn(0, MAX_ERROR_INCREMENT)
+        getPreferences(MODE_PRIVATE).edit().putInt(WORK_ON_MISTAKES_REPETITIONS_KEY, bounded).apply()
+        updateState { copy(workOnMistakeRepetitions = bounded) }
+    }
+
+    private fun loadSavedMistakeThreshold() {
+        val saved = getPreferences(MODE_PRIVATE)
+            .getInt(WORK_ON_MISTAKES_THRESHOLD_KEY, DEFAULT_MISTAKE_QUESTION_THRESHOLD)
+            .coerceIn(1, MAX_MISTAKE_QUESTION_THRESHOLD)
+        uiState = uiState.copy(workOnMistakeThreshold = saved)
+    }
+
+    private fun saveMistakeThreshold(value: Int) {
+        val bounded = value.coerceIn(1, MAX_MISTAKE_QUESTION_THRESHOLD)
+        getPreferences(MODE_PRIVATE).edit().putInt(WORK_ON_MISTAKES_THRESHOLD_KEY, bounded).apply()
+        updateState { copy(workOnMistakeThreshold = bounded) }
     }
 
     private fun loadRecognitionLanguages() {
@@ -776,9 +813,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
             val parsedFiles = allAssetFiles(fileTree)
                 .filter { isDictionaryAsset(it.name) }
                 .associate { file ->
-                    val content = assets.open(file.assetPath)
-                        .bufferedReader(Charsets.UTF_8)
-                        .use { it.readText() }
+                    val content = assets.open(file.assetPath).use { input ->
+                        decodeDictionaryAsset(input.readBytes())
+                    }
                     file.assetPath to parseAssetQuestions(file.assetPath, content)
                 }
             val hierarchy = practiceDatabase.syncHierarchyTree(
@@ -812,25 +849,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 }
             }
             updateState {
+                val allQuestions = loadedQuestions.values.flatten()
+                val phraseQuestions = allQuestions.filterNot { it.isWord }
                 copy(
                     assetHierarchy = hierarchy,
                     selectedStudyRecognitionLanguages = studyRecognitionLanguages,
                     directionReversedByAssetPath = directions,
                     assetQuestions = loadedQuestions,
-                    phrases = loadedQuestions
-                        .filterKeys { !isWordDictionaryAsset(it) }
-                        .values
-                        .flatten(),
-                    wordQuestions = loadedQuestions
-                        .filterKeys(::isWordDictionaryAsset)
-                        .values
-                        .flatten(),
-                    sourceText = PhraseParser.format(
-                        loadedQuestions
-                            .filterKeys { !isWordDictionaryAsset(it) }
-                            .values
-                            .flatten(),
-                    ),
+                    phrases = phraseQuestions,
+                    wordQuestions = allQuestions.filter { it.isWord },
+                    sourceText = PhraseParser.format(phraseQuestions),
                     loadStatus = "Loaded ${loadedQuestions.values.sumOf { it.size }} questions from ${loadedQuestions.size} asset files.",
                 )
             }
@@ -1084,7 +1112,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 currentIndex = 0,
                 firstTryRating = FirstTryRating(),
                 reveal = null,
-                feedback = "Work on mistakes: each question with errors is repeated five times.",
+                feedback = "Work on mistakes: each question with errors is repeated ${uiState.workOnMistakeRepetitions} times.",
                 recognitionStatus = "",
             )
         }
@@ -1095,7 +1123,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val assetPathsByHierarchyId = allAssetFiles(uiState.assetHierarchy)
             .mapNotNull { file -> file.id?.let { it to file.assetPath } }
             .toMap()
-        return practiceDatabase.loadWorkOnMistakes(sessionId).map { question ->
+        return practiceDatabase.loadWorkOnMistakes(sessionId, uiState.workOnMistakeRepetitions).map { question ->
             val assetPath = question.hierarchyId?.let(assetPathsByHierarchyId::get).orEmpty()
             val studyLanguageCode = dictionaryLanguageCode(assetPath) ?: uiState.studyLanguageCode
             question.copy(assetPath = assetPath)
@@ -1322,43 +1350,33 @@ class MainActivity : androidx.activity.ComponentActivity() {
             if (!finishRecognitionAttempt(attemptId)) return
             isListening = false
             awaitingRecognitionResult = false
-            val alternatives = results
+            val finalAlternatives = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 .orEmpty()
-            val alternativesArray = recognizedSegments.takeIf { it.isNotEmpty() }
-                ?: listOf(ArrayList(alternatives))
+            val segmentAlternatives = recognizedSegments.toList()
+            val (alternatives, alternativesArray) = when {
+                finalAlternatives.isNotEmpty() ->
+                    finalAlternatives to listOf(ArrayList(finalAlternatives))
+                segmentAlternatives.isNotEmpty() -> {
+                    val joinedSegments = segmentAlternatives.mapNotNull { it.firstOrNull() }.joinToString(" ")
+                    listOf(joinedSegments) to segmentAlternatives
+                }
+                latestPartialResults.isNotEmpty() ->
+                    latestPartialResults to listOf(ArrayList(latestPartialResults))
+                else -> emptyList<String>() to emptyList()
+            }
             handleRecognition(alternatives, alternativesArray)
             recognizedSegments.clear()
+            latestPartialResults = emptyList()
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
-
-            Log.d("MainActivityVG", "1000 onPartialResults::BEFORE alternatives")
-
-            val alternatives = partialResults
-                ?.getStringArrayList(SpeechRecognizer.RESULTS_ALTERNATIVES)
-                .orEmpty()
-
-            for ((index, alternativeItem) in alternatives.withIndex()) {
-                Log.d(
-                    "MainActivityVG",
-                    "2${index.toString().padStart(3, '0')}::===> $alternativeItem"
-                )
-            }
-
-            Log.d("MainActivityVG", "13000 onPartialResults::BEFORE partialResults")
-
-            val partial_result = partialResults
+            if (attemptId != recognitionAttemptId) return
+            latestPartialResults = partialResults
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.takeIf { it.isNotEmpty() }
+                ?.toList()
                 .orEmpty()
-
-            for ((index, partial_Item) in partial_result.withIndex()) {
-                Log.d(
-                    "MainActivityVG",
-                    "4${index.toString().padStart(3, '0')}::===> $partial_Item"
-                )
-            }
-
         }
 
         /*
@@ -1379,6 +1397,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         */
 
         private val recognizedSegments = mutableListOf<ArrayList<String>>()
+        private var latestPartialResults = emptyList<String>()
 
         override fun onSegmentResults(segmentResults: Bundle) {
             val alternatives =
@@ -1740,10 +1759,19 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 }
             }
         } else {
+            var startWorkOnMistakesAfterReveal = false
             phrase.questionId?.let { questionId ->
                 currentSessionId?.let { sessionId ->
                     currentSessionQuestionId = recordHistoryChange {
                         practiceDatabase.recordWrongAnswer(sessionId, questionId, currentSessionQuestionId)
+                    }
+                    if (!isWorkingOnMistakes) {
+                        val uniqueMistakeCount = recordHistoryChange {
+                            practiceDatabase.countMistakenQuestions(sessionId)
+                        }
+                        startWorkOnMistakesAfterReveal = uniqueMistakeCount?.let {
+                            shouldStartWorkOnMistakes(false, it, uiState.workOnMistakeThreshold)
+                        } == true
                     }
                 }
             }
@@ -1759,7 +1787,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
             val answerLocale = uiState.currentAnswerRecognitionLanguage
             speak(recognized, answerLocale) {
                 speak(phrase.translation, answerLocale) {
-                    startListening(uiState.currentAnswerRecognitionLanguage)
+                    if (startWorkOnMistakesAfterReveal) {
+                        val sourceSessionId = finishHistorySession()
+                        currentSessionQuestionId = null
+                        updateState { copy(isActive = false, currentIndex = 0, recognitionStatus = "") }
+                        startWorkOnMistakes(sourceSessionId)
+                    } else {
+                        startListening(uiState.currentAnswerRecognitionLanguage)
+                    }
                 }
             }
         }
@@ -2104,9 +2139,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     companion object {
-        private const val RECOGNITION_START_TIMEOUT_MILLIS = 10_000L
+        private const val RECOGNITION_START_TIMEOUT_MILLIS = 15_000L
         private const val RECOGNITION_SUPPORT_TIMEOUT_MILLIS = 10_000L
-        private const val RECOGNITION_RESULT_TIMEOUT_MILLIS = 10_000L
+        private const val RECOGNITION_RESULT_TIMEOUT_MILLIS = 35_000L
         private const val PHRASES_KEY = "voicePractice.phrases"
         private const val CURRENT_INDEX_KEY = "voicePractice.currentIndex"
         private const val FIRST_TRY_ATTEMPTED_KEY = "voicePractice.firstTryRating.attempted"
@@ -2123,6 +2158,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private const val SEGMENTED_RECOGNITION_KEY = "voicePractice.segmentedRecognition"
         private const val ANSWER_CHECK_DELAY_KEY = "voicePractice.answerCheckDelayHalfSeconds"
         private const val ERROR_INCREMENT_KEY = "voicePractice.errorIncrement"
+        private const val WORK_ON_MISTAKES_REPETITIONS_KEY = "voicePractice.workOnMistakesRepetitions"
+        private const val WORK_ON_MISTAKES_THRESHOLD_KEY = "voicePractice.workOnMistakesThreshold"
         private const val SELECTED_ASSET_PATHS_KEY = "voicePractice.selectedAssetPaths"
     }
 }
@@ -2142,7 +2179,8 @@ private fun VoicePracticeScreen(
     onOfflineRecognitionChange: (Boolean) -> Unit,
     onSegmentedRecognitionChange: (Boolean) -> Unit,
     onAnswerCheckDelayChange: (Int) -> Unit,
-    onErrorIncrementChange: (Int) -> Unit,
+    onMistakeRepetitionsChange: (Int) -> Unit,
+    onMistakeThresholdChange: (Int) -> Unit,
     onOpenHistory: () -> Unit,
     onSaveDictionaryQuestion: (String, Long, Long?, String, String, String, Int, Boolean) -> Boolean,
     onToggleDictionaryDirection: (String) -> Unit,
@@ -2408,17 +2446,37 @@ private fun VoicePracticeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Error increment for a retry", color = Ink, fontSize = 13.sp)
-                        Text(state.errorIncrement.toString(), color = GreenDark, fontSize = 13.sp)
+                        Text("Mistake repetitions per round", color = Ink, fontSize = 13.sp)
+                        Text(state.workOnMistakeRepetitions.toString(), color = GreenDark, fontSize = 13.sp)
                     }
                     Slider(
-                        value = state.errorIncrement.toFloat(),
-                        onValueChange = { onErrorIncrementChange(it.roundToInt()) },
+                        value = state.workOnMistakeRepetitions.toFloat(),
+                        onValueChange = { onMistakeRepetitionsChange(it.roundToInt()) },
                         valueRange = 0f..MAX_ERROR_INCREMENT.toFloat(),
                         steps = MAX_ERROR_INCREMENT - 1,
                     )
                     Text(
-                        "A question answered after one or more errors adds this amount to its error count. A first-try answer decreases the count by one, to a minimum of zero.",
+                        "Each question answered with at least one error appears this many times in each work-on-mistakes round.",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Start after unique questions with errors", color = Ink, fontSize = 13.sp)
+                        Text(state.workOnMistakeThreshold.toString(), color = GreenDark, fontSize = 13.sp)
+                    }
+                    Slider(
+                        value = state.workOnMistakeThreshold.toFloat(),
+                        onValueChange = { onMistakeThresholdChange(it.roundToInt()) },
+                        valueRange = 1f..MAX_MISTAKE_QUESTION_THRESHOLD.toFloat(),
+                        steps = MAX_MISTAKE_QUESTION_THRESHOLD - 2,
+                    )
+                    Text(
+                        "In the first practice iteration, switch when this many different questions have been answered incorrectly. Later work-on-mistakes rounds ignore this threshold and continue until no mistakes remain.",
                         color = Muted,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
@@ -3128,9 +3186,10 @@ private fun AssetDictionaryScreen(
             }
         }
         if (questionEditorOpen) {
+            val isWord = assetQuestions[file.assetPath]?.firstOrNull()?.isWord == true
             DictionaryQuestionDialog(
                 question = questionBeingEdited,
-                isWord = isWordDictionaryAsset(file.name),
+                isWord = isWord,
                 onDismiss = { questionEditorOpen = false },
                 onSave = { prompt, translation, cefr, frequency ->
                     val hierarchyId = file.id
@@ -3143,7 +3202,7 @@ private fun AssetDictionaryScreen(
                         translation,
                         cefr,
                         frequency,
-                        isWordDictionaryAsset(file.name),
+                        isWord,
                     )
                     if (saved) questionEditorOpen = false
                     saved

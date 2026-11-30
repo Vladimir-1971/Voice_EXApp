@@ -49,18 +49,46 @@ fun questionsFromSelectedAssets(
     .filter { it.key in selectedAssetPaths }
     .flatMap { it.value }
 
-fun isWordDictionaryAsset(assetPath: String): Boolean {
-    val fileName = assetPath.substringAfterLast('/').substringBeforeLast('.')
-    val existingWordName = fileName.substringAfterLast('_').startsWith("word", ignoreCase = true)
-    return existingWordName || fileName.equals("words_50K", ignoreCase = true)
+fun shouldStartWorkOnMistakes(
+    isWorkingOnMistakes: Boolean,
+    uniqueMistakeCount: Int,
+    threshold: Int,
+): Boolean = !isWorkingOnMistakes && uniqueMistakeCount >= threshold.coerceAtLeast(1)
+
+fun repeatQuestionsForWorkOnMistakes(questions: List<Phrase>, repetitions: Int): List<Phrase> =
+    if (repetitions <= 0) emptyList() else questions.flatMap { question -> List(repetitions) { question } }
+
+fun decodeDictionaryAsset(bytes: ByteArray): String = when {
+    bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() ->
+        String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+    bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
+        String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+    bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
+        String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+    else -> String(bytes, Charsets.UTF_8)
 }
 
-fun parseAssetQuestions(assetPath: String, content: String): List<Phrase> =
-    if (isWordDictionaryAsset(assetPath)) {
+fun parseAssetQuestions(assetPath: String, content: String): List<Phrase> {
+    val firstDataLine = content.removePrefix("\uFEFF")
+        .lineSequence()
+        .firstOrNull(String::isNotBlank)
+        ?.trim()
+        ?.removePrefix("\"")
+        ?.removeSuffix("\"")
+        ?.split(if ('\t' in content) '\t' else '|')
+        ?.map(String::trim)
+        .orEmpty()
+    val hasCefrColumn = firstDataLine.size >= 3 &&
+        firstDataLine.last().uppercase(Locale.US) in CefrEstimator.levels
+    val hasLargeWordFrequency = firstDataLine.size >= 3 &&
+        (firstDataLine.firstOrNull()?.toLongOrNull() ?: 0L) > Int.MAX_VALUE
+
+    return if (hasCefrColumn || hasLargeWordFrequency) {
         WordParser.parse(content)
     } else {
         PhraseParser.parse(content)
     }
+}
 
 class FirstTryRating private constructor(
     val attemptedPhraseIndexes: Set<Int>,

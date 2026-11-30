@@ -87,26 +87,26 @@ class PhraseTest {
     }
 
     @Test
-    fun parsesEachAssetFileUsingItsOwnContentAndName() {
+    fun detectsAssetTypeFromContentRatherThanFilename() {
         assertEquals(
             listOf(Phrase("дом", "house", cefr = "A1", isWord = true)),
-            parseAssetQuestions("Words.txt", "дом | house | A1"),
+            parseAssetQuestions("renamed.txt", "дом | house | A1"),
         )
         assertEquals(
             listOf(Phrase("слово", "word", cefr = "A1", isWord = true)),
-            parseAssetQuestions("dictionary/EN/words.txt", "слово | word | A1"),
+            parseAssetQuestions("dictionary/EN/renamed.txt", "слово | word | A1"),
         )
         assertEquals(
             listOf(Phrase("A", "B")),
-            parseAssetQuestions("dictionary/EN/phrases_B1_B2.txt", "A | B"),
+            parseAssetQuestions("dictionary/EN/renamed_B1_B2.txt", "A | B"),
         )
         assertEquals(
             listOf(Phrase("C", "D")),
-            parseAssetQuestions("dictionary/EN/phrases.txt", "C | D"),
+            parseAssetQuestions("dictionary/EN/renamed.txt", "C | D"),
         )
         assertEquals(
             listOf(Phrase("дом", "Haus", cefr = "A1", isWord = true)),
-            parseAssetQuestions("dictionary/DE/DE_words.txt", "дом | Haus | A1"),
+            parseAssetQuestions("dictionary/DE/renamed.txt", "дом | Haus | A1"),
         )
         assertEquals(
             listOf(
@@ -116,7 +116,7 @@ class PhraseTest {
                 ),
             ),
             parseAssetQuestions(
-                "dictionary/DE/DE_phrases.txt",
+                "dictionary/DE/renamed.txt",
                 "Когда мы, люди, хотим что-либо узнать или сообщить другим, то обычно говорим. | " +
                     "Wo wir Menschen gern etwas wissen oder andern bekannt machen wollen: so sprechen wir gewöhnlich.",
             ),
@@ -137,16 +137,14 @@ class PhraseTest {
     }
 
     @Test
-    fun recognizes50KWordDictionaryAsset() {
+    fun recognizes50KWordFormatWithoutFilenameHeuristic() {
         val assetPath = "dictionary/EN/words_50K.txt"
 
-        assertTrue(isWordDictionaryAsset(assetPath))
-        assertEquals(
-            listOf(Phrase("с", "with", frequency = 98721579, isWord = true)),
-            parseAssetQuestions(assetPath, "98721579830 | с | with").map {
-                it.copy(frequency = it.frequency)
-            },
-        )
+        val words = parseAssetQuestions(assetPath, "98721579830 | с | with")
+        assertTrue(words.single().isWord)
+        assertEquals("с", words.single().prompt)
+        assertEquals("with", words.single().translation)
+        assertEquals(98721579, words.single().frequency)
     }
 
     @Test
@@ -165,6 +163,17 @@ class PhraseTest {
         assertEquals(5, phrases.size)
         assertEquals(14, words.size)
         assertTrue(words.all { it.isWord })
+    }
+
+    @Test
+    fun loadsUtf16GermanWordhoardAsset() {
+        val assetPath = "dictionary/DE/DE_wordhoard_70K.txt"
+        val content = decodeDictionaryAsset(File("src/main/assets/$assetPath").readBytes())
+        val words = parseAssetQuestions(assetPath, content)
+
+        assertEquals(69_877, words.size)
+        assertTrue(words.all { it.isWord })
+        assertEquals("ich", words.first().translation)
     }
 
     @Test
@@ -188,6 +197,25 @@ class PhraseTest {
             questionsFromSelectedAssets(assetQuestions, setOf("Words.txt", "dictionary/EN/phrases.txt")),
         )
         assertTrue(questionsFromSelectedAssets(assetQuestions, emptySet()).isEmpty())
+    }
+
+    @Test
+    fun workOnMistakesStartsAtUniqueQuestionThresholdButNotDuringItsRounds() {
+        assertFalse(shouldStartWorkOnMistakes(false, 0, 1))
+        assertTrue(shouldStartWorkOnMistakes(false, 1, 1))
+        assertFalse(shouldStartWorkOnMistakes(false, 1, 2))
+        assertTrue(shouldStartWorkOnMistakes(false, 2, 2))
+        assertFalse(shouldStartWorkOnMistakes(true, 100, 1))
+    }
+
+    @Test
+    fun repeatsEachUniqueMistakeOnlyConfiguredNumberOfTimes() {
+        val questions = listOf(Phrase("A", "a"), Phrase("B", "b"))
+
+        assertEquals(6, repeatQuestionsForWorkOnMistakes(questions, 3).size)
+        assertEquals(listOf("A", "A", "A", "B", "B", "B"),
+            repeatQuestionsForWorkOnMistakes(questions, 3).map { it.prompt })
+        assertTrue(repeatQuestionsForWorkOnMistakes(questions, 0).isEmpty())
     }
 
     @Test

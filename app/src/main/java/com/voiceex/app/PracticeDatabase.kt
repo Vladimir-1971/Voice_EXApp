@@ -485,23 +485,30 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         return rowId
     }
 
-    fun loadWorkOnMistakes(sessionId: Long): List<Phrase> {
+    fun countMistakenQuestions(sessionId: Long): Int =
+        readableDatabase.rawQuery(
+            "SELECT COUNT(DISTINCT QUESTION_ID) FROM SESSION_QUESTIONS WHERE SESSION_ID = ? AND TIPS_COUNT > 0",
+            arrayOf(sessionId.toString()),
+        ).use { cursor ->
+            check(cursor.moveToFirst()) { "Could not count mistaken questions for session $sessionId." }
+            cursor.getInt(0)
+        }
+
+    fun loadWorkOnMistakes(sessionId: Long, repetitions: Int): List<Phrase> {
+        if (repetitions <= 0) return emptyList()
         val questions = mutableListOf<Phrase>()
         readableDatabase.rawQuery(
             """
             SELECT Q.ID, Q.QTEXT, Q.TRANSLATION, Q.ACCEPTED_TRANSLATIONS, Q.CEFR,
-                   Q.IS_WORD, Q.FREQUENCY, Q.ERROR_COUNT, Q.HIERARHY_ID, SQ.TIPS_COUNT
-            FROM SESSION_QUESTIONS SQ
+                   Q.IS_WORD, Q.FREQUENCY, Q.ERROR_COUNT, Q.HIERARHY_ID
+            FROM (
+                SELECT QUESTION_ID
+                FROM SESSION_QUESTIONS
+                WHERE SESSION_ID = ? AND TIPS_COUNT > 0
+                GROUP BY QUESTION_ID
+            ) SQ
             JOIN QUESTIONS Q ON Q.ID = SQ.QUESTION_ID
-            CROSS JOIN (
-                SELECT 1 AS dummy
-                UNION ALL SELECT 2
-                UNION ALL SELECT 3
-                UNION ALL SELECT 4
-                UNION ALL SELECT 5
-            )
-            WHERE SQ.SESSION_ID = ? AND SQ.TIPS_COUNT > 0
-            ORDER BY dummy, QUESTION_ID
+            ORDER BY Q.ID
             """.trimIndent(),
             arrayOf(sessionId.toString()),
         ).use { cursor ->
@@ -519,7 +526,7 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                 )
             }
         }
-        return questions
+        return repeatQuestionsForWorkOnMistakes(questions, repetitions)
     }
 
     fun loadHistory(): List<PracticeSessionHistory> {
